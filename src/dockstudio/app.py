@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
+import platform
 import re
+import subprocess
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -822,14 +825,204 @@ def render_3dmol_viewer(
     components.html(html, height=total_height)
 
 
-def main() -> None:
-    st.set_page_config(page_title="DockStudio Prototype", page_icon="🧬", layout="wide")
-    st.title("🧬 DockStudio — Docking & MD-Ready Workbench (Prototype)")
+@st.cache_data(ttl=300)
+def _get_build_info() -> Dict[str, object]:
+    """Collect runtime, package, and git build metadata for the DockStudio start page."""
+    repo_root = Path(__file__).resolve().parents[2]
+
+    def _git(args: List[str]) -> str:
+        try:
+            out = subprocess.check_output(
+                ["git", *args],
+                cwd=str(repo_root),
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            ).strip()
+            return out or "N/A"
+        except Exception:
+            return "N/A"
+
+    def _pkg_ver(dist_name: str) -> str:
+        try:
+            return importlib.metadata.version(dist_name)
+        except Exception:
+            return "—"
+
+    app_version = _pkg_ver("dockstudio")
+    if app_version == "—":
+        app_version = "0.1.0"
+
+    commit_hash = _git(["rev-parse", "--short", "HEAD"])
+    commit_date = _git(["log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M"])
+    commit_count = _git(["rev-list", "--count", "HEAD"])
+    branch_name = _git(["rev-parse", "--abbrev-ref", "HEAD"])
+
+    is_wsl = "microsoft" in platform.release().lower()
+    os_label = f"{platform.system()} {platform.release().split('-')[0]}"
+    if is_wsl:
+        os_label += " (WSL2)"
+
+    engines = [
+        ("AutoDock Vina", "vina", "저분자 도킹 스코어링·샘플링 엔진"),
+        ("RDKit", "rdkit", "분자 2D/3D 생성, MMFF94s 최적화, 물성·RMSD 계산"),
+        ("OpenMM", "openmm", "단백질 pH 7.4 수소화 & MD 시뮬레이션 엔진"),
+        ("PDBFixer", "pdbfixer", "결손 잔기·원자 보정 및 수용체 전처리"),
+        ("Meeko", "meeko", "리간드 PDBQT 변환 및 도킹 포즈 SDF 복원"),
+        ("Dimorphite-DL", "dimorphite-dl", "생리적 pH 7.4 리간드 이온화 상태 생성"),
+        ("Gemmi", "gemmi", "PDB / mmCIF 구조 파싱"),
+        ("SciPy / NumPy", "scipy", "LIGSITE 포켓 탐지, 강체 PPI 탐색·최적화"),
+        ("Streamlit", "streamlit", "인터랙티브 웹 UI 프레임워크"),
+    ]
+    engine_rows = [
+        {"모듈": label, "패키지": pkg, "버전": _pkg_ver(pkg), "역할": role}
+        for label, pkg, role in engines
+    ]
+
+    return {
+        "app_version": app_version,
+        "commit_hash": commit_hash,
+        "commit_date": commit_date,
+        "commit_count": commit_count,
+        "branch_name": branch_name,
+        "python_version": platform.python_version(),
+        "os_label": os_label,
+        "arch": platform.machine(),
+        "engine_rows": engine_rows,
+    }
+
+
+def render_home_page() -> None:
+    """Render the DockStudio start page showing project changelog and build/runtime metadata."""
+    info = _get_build_info()
+
+    st.title("🧬 DockStudio")
     st.caption(
-        "RCSB PDB 검색 → OpenMM/PDBFixer 전처리 → AutoDock Vina 도킹 → 3D 포즈·작용기 분석 → OpenMM MD 패키지 내보내기"
+        "RCSB PDB 검색·업로드 → OpenMM/PDBFixer pH 7.4 전처리 → AutoDock Vina 단일·배치 도킹 → "
+        "일반/Molecular Glue PPI & PROTAC 삼중복합체 도킹 → 3Dmol.js 세분화 상호작용 분석 → OpenMM MD 연동"
+    )
+    st.info(
+        "왼쪽 메뉴에서 **1~7번 작업 단계**를 선택하거나, 왼쪽 하단 **Example** 버튼(`1HSG`, `5T35`)으로 "
+        "검증용 벤치마크 구조를 바로 불러와 시작할 수 있습니다."
+    )
+
+    st.divider()
+    st.subheader("빌드 및 실행 환경 정보")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("버전", f"v{info['app_version']}")
+    m2.metric("빌드 커밋", f"{info['commit_hash']} (#{info['commit_count']})", help=f"Branch: {info['branch_name']}")
+    m3.metric("최근 빌드 일시", str(info["commit_date"]))
+    m4.metric("런타임", f"Python {info['python_version']}")
+
+    st.caption(f"실행 플랫폼: `{info['os_label']}` ({info['arch']}) · 저장소 브랜치: `{info['branch_name']}`")
+
+    with st.expander("설치된 핵심 계산화학 엔진 버전", expanded=True):
+        st.dataframe(
+            pd.DataFrame(info["engine_rows"]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.divider()
+    st.subheader("DockStudio 연혁")
+    changelog_rows = [
+        {
+            "단계": "Phase 3.5",
+            "주요 업데이트": "PPI(Glue/일반) · PROTAC 탭 분리 & 4분류 상호작용 분석",
+            "상세 내용": (
+                "5번 탭을 리간드 유무와 무관한 일반/Molecular Glue PPI 분석(Apo–Apo, Holo–Apo, Holo–Holo)으로 분리하고 "
+                "6번 탭을 출구·링커 기반 PROTAC 삼중복합체 전용으로 개편. "
+                "단백질 간(PPI), 리간드/Warhead A–단백질, 리간드/Warhead B–단백질, 링커–단백질 4분류 3D 토글·테이블 제공 및 "
+                "좌측 내비게이션·시작 페이지 UI 적용."
+            ),
+        },
+        {
+            "단계": "Phase 3",
+            "주요 업데이트": "Holo–Holo PROTAC 삼중복합체 도킹 & 5T35 (BRD4–VHL/MZ1) 벤치마크",
+            "상세 내용": (
+                "POI+Warhead A / E3+Warhead B 홀로(Holo) 강체 PPI 샘플러(5T35 Top-5 L-RMSD 5.20 Å), "
+                "내장 8종 링커 라이브러리 + 사용자 SMILES 공유결합 연결, "
+                "MMFF94s 제약 3D 링커 피팅(Warhead 고정 RMSD 0.18–0.27 Å), 전용 3D 삼중복합체 뷰어 및 OpenMM 삼중복합체 MD 번들 구현."
+            ),
+        },
+        {
+            "단계": "Phase 2.5",
+            "주요 업데이트": "pH 7.4 이온화 · Apo 포켓 자동 탐지 · 다중 분자 배치 스크리닝",
+            "상세 내용": (
+                "Dimorphite-DL 생리적 pH 7.4 리간드 이온화, 순수 NumPy/SciPy LIGSITE 7축 PSP Apo 포켓 탐지(1HSG 오차 0.53 Å), "
+                "SMILES/CSV/SDF 다중 분자 배치 도킹·2D 구조 썸네일·Lipinski Ro5·LE(리간드 효율) 랭킹 테이블 및 로컬 PDB/mmCIF 업로드 지원."
+            ),
+        },
+        {
+            "단계": "Phase 2",
+            "주요 업데이트": "인터랙티브 3Dmol.js 뷰어 고도화 & 실시간 도킹 진행률",
+            "상세 내용": (
+                "클라이언트 측 카메라 고정 토글(리로드 없음), 단백질 4종 표현(Ribbon / Ball-and-Stick / Space Filling / Surface), "
+                "클릭 잔기 작용기 강조, 우클릭 평행이동·마우스 휠 줌·우측 수직 줌 바·시점 전체 초기화, AutoDock Vina 실시간 진행 바 추가."
+            ),
+        },
+        {
+            "단계": "Phase 1",
+            "주요 업데이트": "DockStudio 초기 프로토타입 구축 (`1HSG` 벤치마크 통과)",
+            "상세 내용": (
+                "RCSB PDB 검색 API v2/GraphQL 연동, OpenMM+PDBFixer pH 7.4 전처리, RDKit+Meeko 리간드 준비, "
+                "AutoDock Vina 도킹 엔진(1HSG HIV-1 Protease + MK1 Redocking Top-1 ΔG -11.22 kcal/mol, RMSD 1.061 Å), "
+                "OpenMM + OpenFF Sage MD `.zip` 내보내기 및 WSL2 + Python 3.12 (`uv`) 원클릭 환경 구성."
+            ),
+        },
+    ]
+    st.dataframe(
+        pd.DataFrame(changelog_rows),
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "단계": st.column_config.TextColumn("단계", width="small"),
+            "주요 업데이트": st.column_config.TextColumn("주요 업데이트", width="medium"),
+            "상세 내용": st.column_config.TextColumn("상세 내용", width="large"),
+        },
+    )
+
+
+NAV_ITEMS = [
+    ("tab1", "1. PDB 검색 / 업로드"),
+    ("tab2", "2. 구조 전처리 & 포켓/리간드"),
+    ("tab3", "3. 단일 Docking & 3D 분석"),
+    ("tab4", "4. 배치 스크리닝 (다중 분자)"),
+    ("tab5", "5. PPI 분석 (Glue / 일반)"),
+    ("tab6", "6. PROTAC 삼중복합체"),
+    ("tab7", "7. MD & 확장 로드맵"),
+]
+
+
+def main() -> None:
+    st.set_page_config(page_title="DockStudio", page_icon="🧬", layout="wide")
+
+    st.markdown(
+        """
+        <style>
+        section[data-testid="stSidebar"] .stButton > button {
+            justify-content: flex-start;
+            text-align: left;
+            padding-left: 0.75rem;
+        }
+        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button {
+            font-size: 1.35rem;
+            font-weight: 700;
+            border: none;
+            background: transparent;
+            padding: 0.35rem 0.25rem;
+            box-shadow: none;
+        }
+        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
 
     for key, default in [
+        ("active_page", "home"),
         ("search_hits", []),
         ("selected_pdb_id", "1HSG"),
         ("uploaded_pdb_path", None),
@@ -867,7 +1060,25 @@ def main() -> None:
             st.session_state[key] = default
 
     with st.sidebar:
-        st.header("Example")
+        if st.button("🧬 DockStudio", key="nav_brand_home", use_container_width=True):
+            st.session_state["active_page"] = "home"
+            st.rerun()
+
+        st.divider()
+
+        current_page = st.session_state["active_page"]
+        for page_key, page_label in NAV_ITEMS:
+            if st.button(
+                page_label,
+                key=f"nav_{page_key}",
+                type="primary" if current_page == page_key else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["active_page"] = page_key
+                st.rerun()
+
+        st.divider()
+        st.subheader("Example")
         if st.button("1HSG (HIV-1 Protease / MK1)", use_container_width=True):
             st.session_state["selected_pdb_id"] = "1HSG"
             st.session_state["uploaded_pdb_path"] = None
@@ -886,7 +1097,7 @@ def main() -> None:
                 st.session_state["docking_box"] = rec.suggested_box
                 st.session_state["box_version"] += 1
                 st.session_state["batch_summary"] = None
-            st.success("1HSG 전처리 완료! [2. 전처리 & 포켓], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
+            st.success("1HSG 전처리 완료! [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝]으로 이동하세요.")
 
         if st.button("5T35 (BRD4 + VHL / MZ1 PROTAC)", use_container_width=True):
             with st.spinner("5T35 (BRD4+JQ1 / VHL+VH032 / MZ1) 준비 중..."):
@@ -914,48 +1125,20 @@ def main() -> None:
                 st.session_state["protac_ref_e3_pdb"] = ex["reference_e3_pdb"]
                 st.session_state["protac_ref_sdf"] = ex["reference_protac_sdf"]
                 st.session_state["protac_result"] = None
-            st.success("5T35 예제 준비 완료! [5. PPI 분석] 또는 [6. PROTAC 삼중복합체] 탭으로 이동하세요.")
+            st.success("5T35 예제 준비 완료! [5. PPI 분석] 또는 [6. PROTAC 삼중복합체]로 이동하세요.")
 
-        st.divider()
-        st.subheader("현재 세션 상태")
-        sidebar_status_slot = st.empty()
+    active_page = st.session_state["active_page"]
 
-    def render_sidebar_status(docking_running: bool = False) -> None:
-        rec_state: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
-        lig_state: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
-        res_state: Optional[DockingResult] = st.session_state["docking_result"]
-        batch_state: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
-        ppi_state: Optional[PPIDockingResult] = st.session_state["ppi_result"]
-        protac_state: Optional[TernaryDockingResult] = st.session_state["protac_result"]
-        dock_status = (
-            "🔄 실행 중..."
-            if docking_running
-            else ("✅ 완료" if (res_state or batch_state or ppi_state or protac_state) else "⏳ 대기")
-        )
-        with sidebar_status_slot.container():
-            st.write(f"**PDB 파일:** `{st.session_state['selected_pdb_id']}`")
-            st.write(f"**단백질 전처리:** {'✅ 완료' if rec_state else '⏳ 대기'}")
-            st.write(f"**리간드 전처리:** {'✅ 완료' if lig_state else '⏳ 대기'}")
-            st.write(f"**도킹 결과:** {dock_status}")
-
-    render_sidebar_status()
-
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
-        [
-            "1. PDB 검색 / 업로드",
-            "2. 구조 전처리 & 포켓/리간드",
-            "3. 단일 Docking & 3D 분석",
-            "4. 배치 스크리닝 (다중 분자)",
-            "5. PPI 분석 (Glue / 일반)",
-            "6. PROTAC 삼중복합체",
-            "7. MD & 확장 로드맵",
-        ]
-    )
+    # ------------------------------------------------------------------
+    # HOME: DockStudio Start Page (Changelog & Build Info)
+    # ------------------------------------------------------------------
+    if active_page == "home":
+        render_home_page()
 
     # ------------------------------------------------------------------
     # TAB 1: RCSB PDB Search & Local PDB/mmCIF Upload
     # ------------------------------------------------------------------
-    with tab1:
+    elif active_page == "tab1":
         st.subheader("RCSB PDB 단백질 구조 검색")
         col_q, col_res, col_n = st.columns([4, 1.5, 1.5])
         default_query = (
@@ -1007,7 +1190,6 @@ def main() -> None:
                 st.session_state["prepared_receptor"] = None
                 st.session_state["prepared_ligand"] = None
                 st.session_state["docking_result"] = None
-                render_sidebar_status()
                 st.success(f"`{chosen}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
         else:
             st.info("검색어를 입력하고 검색 버튼을 누르거나, 아래에서 로컬 PDB/mmCIF 파일을 직접 업로드하세요.")
@@ -1044,7 +1226,6 @@ def main() -> None:
                 st.session_state["prepared_receptor"] = None
                 st.session_state["prepared_ligand"] = None
                 st.session_state["docking_result"] = None
-                render_sidebar_status()
                 st.success(f"`{uploaded_pdb.name}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
 
             if ub2.button("⚡ 업로드 파일 바로 pH 7.4 전처리", type="primary", use_container_width=True):
@@ -1064,13 +1245,12 @@ def main() -> None:
                     st.session_state["docking_box"] = rec.suggested_box
                     st.session_state["box_version"] += 1
                     st.session_state["batch_summary"] = None
-                render_sidebar_status()
                 st.success(f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
 
     # ------------------------------------------------------------------
     # TAB 2: Receptor Prep, Ligand Input & Docking Box
     # ------------------------------------------------------------------
-    with tab2:
+    elif active_page == "tab2":
         st.subheader("단백질 전처리 (PDBFixer + OpenMM pH 7.4)")
         uploaded_path_str: Optional[str] = st.session_state["uploaded_pdb_path"]
         using_local_file = bool(uploaded_path_str and Path(uploaded_path_str).exists())
@@ -1081,7 +1261,6 @@ def main() -> None:
             if sw_c.button("🔄 RCSB ID 입력으로 전환", use_container_width=True):
                 st.session_state["uploaded_pdb_path"] = None
                 st.session_state["selected_pdb_id"] = "1HSG"
-                render_sidebar_status()
                 st.rerun()
 
         c1, c2, c3, c4 = st.columns([2, 1.5, 1.5, 1.5])
@@ -1126,7 +1305,6 @@ def main() -> None:
                 st.session_state["docking_box"] = rec.suggested_box
                 st.session_state["box_version"] += 1
                 st.session_state["batch_summary"] = None
-            render_sidebar_status()
             st.success(f"`{display_label}` 전처리 완료 ({rec.backend})")
 
         rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
@@ -1188,7 +1366,6 @@ def main() -> None:
                             apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
-                    render_sidebar_status()
                     st.success(
                         f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, Net Charge: {lig.net_charge:+d})"
                     )
@@ -1206,7 +1383,6 @@ def main() -> None:
                             apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
-                    render_sidebar_status()
                     st.success(f"리간드 `{lig.name}` 준비 완료 (Net Charge: {lig.net_charge:+d})")
 
             cur_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
@@ -1305,7 +1481,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TAB 3: Docking Execution & 3D Analysis
     # ------------------------------------------------------------------
-    with tab3:
+    elif active_page == "tab3":
         rec = st.session_state["prepared_receptor"]
         lig = st.session_state["prepared_ligand"]
         if rec is None:
@@ -1327,7 +1503,6 @@ def main() -> None:
             progress_slot = prog_col.empty()
 
             if run_clicked:
-                render_sidebar_status(docking_running=True)
                 progress_bar = progress_slot.progress(0.0, text="도킹 초기화 중...")
 
                 def _on_progress(frac: float, message: str) -> None:
@@ -1342,10 +1517,8 @@ def main() -> None:
                             output_dir=WORK_ROOT / rec.pdb_id,
                         )
                         st.session_state["prepared_ligand"] = lig
-                        render_sidebar_status(docking_running=True)
                     else:
                         progress_slot.empty()
-                        render_sidebar_status(docking_running=False)
                         st.error("리간드를 먼저 준비해 주세요.")
                         st.stop()
 
@@ -1363,7 +1536,6 @@ def main() -> None:
                     progress_callback=_on_progress,
                 )
                 st.session_state["docking_result"] = result
-                render_sidebar_status(docking_running=False)
                 st.success(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
             else:
                 prev_res: Optional[DockingResult] = st.session_state["docking_result"]
@@ -1515,7 +1687,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TAB 4: Multi-Ligand Batch Virtual Screening
     # ------------------------------------------------------------------
-    with tab4:
+    elif active_page == "tab4":
         st.subheader("🧪 다중 리간드 배치 스크리닝 (Batch Docking)")
         rec = st.session_state["prepared_receptor"]
         if rec is None:
@@ -1604,7 +1776,6 @@ def main() -> None:
             batch_prog_slot = bp_col.empty()
 
             if run_batch_clicked and candidates:
-                render_sidebar_status(docking_running=True)
                 batch_bar = batch_prog_slot.progress(0.0, text=f"배치 도킹 시작 ({len(candidates)}개 분자)...")
 
                 def _on_batch_progress(frac: float, msg: str) -> None:
@@ -1623,7 +1794,6 @@ def main() -> None:
                     progress_callback=_on_batch_progress,
                 )
                 st.session_state["batch_summary"] = summary
-                render_sidebar_status(docking_running=False)
                 ok_cnt = sum(1 for it in summary.items if it.status == "ok")
                 st.success(f"배치 스크리닝 완료! ({ok_cnt}/{len(summary.items)}개 성공, {summary.total_elapsed_seconds:.1f}초 소요)")
             else:
@@ -1764,7 +1934,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TAB 5: General & Molecular Glue PPI Analysis (Ligands Optional, No Exit Vector)
     # ------------------------------------------------------------------
-    with tab5:
+    elif active_page == "tab5":
         st.subheader("🤝 PPI 분석 (일반 단백질–단백질 / Molecular Glue 대응)")
         st.caption(
             "리간드 출구 지정 없이 두 단백질(Apo–Apo, Holo–Apo [Molecular Glue], Holo–Holo)의 표면 결합 배치를 탐색하고, "
@@ -1883,7 +2053,6 @@ def main() -> None:
         ppi_prog_slot = ppi_prog_c.empty()
 
         if run_ppi_clicked and ready_ppi:
-            render_sidebar_status(docking_running=True)
             ppi_bar = ppi_prog_slot.progress(0.0, text="자유 PPI 도킹 초기화 중...")
 
             def _on_ppi_prog(frac: float, msg: str) -> None:
@@ -1906,10 +2075,8 @@ def main() -> None:
                     progress_callback=_on_ppi_prog,
                 )
                 st.session_state["ppi_result"] = ppi_res
-                render_sidebar_status(docking_running=False)
                 st.success(f"PPI 도킹 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)")
             except Exception as exc:
-                render_sidebar_status(docking_running=False)
                 ppi_prog_slot.empty()
                 st.error(f"PPI 도킹 중 오류 발생: {exc}")
         else:
@@ -2076,12 +2243,16 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TAB 6: PROTAC Ternary Complex Docking (Exit-Vector + Linker Bridging)
     # ------------------------------------------------------------------
-    with tab6:
+    elif active_page == "tab6":
         st.subheader("🧬 PROTAC 삼중복합체 도킹 (출구 제약 + 링커 연결)")
         st.caption(
             "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 출구 거리 제약 PPI 도킹을 수행한 뒤, "
             "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 **단백질 간 / Warhead A·B–단백질 / 링커–단백질** 상호작용을 세분화 분석합니다."
         )
+
+        cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
+        cur_single_rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
+        cur_single_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
 
         # Section 1: Holo Unit A & Holo Unit B Inputs
         ha_col, hb_col = st.columns(2)
@@ -2232,7 +2403,6 @@ def main() -> None:
         protac_prog_slot = pprog_col.empty()
 
         if run_protac_clicked and ready_holo:
-            render_sidebar_status(docking_running=True)
             p_bar = protac_prog_slot.progress(0.0, text="PROTAC 삼중복합체 도킹 초기화 중...")
 
             def _on_protac_prog(frac: float, msg: str) -> None:
@@ -2260,10 +2430,8 @@ def main() -> None:
                     progress_callback=_on_protac_prog,
                 )
                 st.session_state["protac_result"] = t_res
-                render_sidebar_status(docking_running=False)
                 st.success(f"PROTAC 삼중복합체 도킹 완료! ({len(t_res.poses)}개 후보, {t_res.elapsed_seconds:.1f}초 소요)")
             except Exception as exc:
-                render_sidebar_status(docking_running=False)
                 protac_prog_slot.empty()
                 st.error(f"PROTAC 도킹 중 오류 발생: {exc}")
         else:
@@ -2439,7 +2607,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TAB 7: MD & Roadmap
     # ------------------------------------------------------------------
-    with tab7:
+    elif active_page == "tab7":
         st.subheader("OpenMM MD 확장 가이드 & 로드맵")
         st.markdown(
             """
