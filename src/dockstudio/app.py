@@ -17,7 +17,7 @@ from dockstudio.docking import VinaDockingEngine
 from dockstudio.ligand import prepare_ligand_from_sdf, prepare_ligand_from_smiles
 from dockstudio.md import build_md_export_bundle, extract_single_pose_sdf
 from dockstudio.md.export import OPENMM_MD_TEMPLATE
-from dockstudio.pdb import prepare_receptor, search_pdb
+from dockstudio.pdb import inspect_pdb_ligands, prepare_receptor, search_pdb
 
 WORK_ROOT = Path("runs/streamlit_workspace")
 
@@ -803,6 +803,7 @@ def main() -> None:
     for key, default in [
         ("search_hits", []),
         ("selected_pdb_id", "1HSG"),
+        ("uploaded_pdb_path", None),
         ("prepared_receptor", None),
         ("prepared_ligand", None),
         ("docking_result", None),
@@ -814,6 +815,7 @@ def main() -> None:
         st.header("빠른 시작 (벤치마크)")
         if st.button("🚀 1HSG 벤치마크 불러오기 (HIV-1 Protease + MK1)", use_container_width=True):
             st.session_state["selected_pdb_id"] = "1HSG"
+            st.session_state["uploaded_pdb_path"] = None
             with st.spinner("1HSG 다운로드 및 pH 7.4 전처리 중..."):
                 rec = prepare_receptor(
                     pdb_id_or_path="1HSG",
@@ -850,7 +852,7 @@ def main() -> None:
 
     tab1, tab2, tab3, tab4 = st.tabs(
         [
-            "1. PDB 검색",
+            "1. PDB 검색 / 업로드",
             "2. 구조 전처리 & 포켓/리간드",
             "3. Docking 실행 & 3D 분석",
             "4. 확장 로드맵 (PPI & MD)",
@@ -858,14 +860,19 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # TAB 1: RCSB PDB Search
+    # TAB 1: RCSB PDB Search & Local PDB/mmCIF Upload
     # ------------------------------------------------------------------
     with tab1:
         st.subheader("RCSB PDB 단백질 구조 검색")
         col_q, col_res, col_n = st.columns([4, 1.5, 1.5])
+        default_query = (
+            "1HSG"
+            if st.session_state["uploaded_pdb_path"]
+            else st.session_state["selected_pdb_id"]
+        )
         query = col_q.text_input(
             "키워드 또는 4자리 PDB ID",
-            value=st.session_state["selected_pdb_id"],
+            value=default_query,
             placeholder="예: 1HSG, HIV-1 protease, EGFR kinase",
         )
         max_res = col_res.number_input("최대 해상도 (Å)", min_value=0.0, max_value=10.0, value=3.0, step=0.5)
@@ -903,36 +910,123 @@ def main() -> None:
             )
             if st.button("이 PDB 선택하기"):
                 st.session_state["selected_pdb_id"] = chosen
+                st.session_state["uploaded_pdb_path"] = None
+                st.session_state["prepared_receptor"] = None
+                st.session_state["prepared_ligand"] = None
+                st.session_state["docking_result"] = None
                 render_sidebar_status()
                 st.success(f"`{chosen}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
         else:
-            st.info("검색어를 입력하고 검색 버튼을 누르거나, 왼쪽 사이드바에서 **1HSG 벤치마크**를 바로 불러오세요.")
+            st.info("검색어를 입력하고 검색 버튼을 누르거나, 아래에서 로컬 PDB/mmCIF 파일을 직접 업로드하세요.")
+
+        st.divider()
+        st.subheader("📁 로컬 PDB / mmCIF 파일 업로드")
+        st.caption("직접 보유한 결정 구조, AlphaFold/Boltz 예측 구조, 변이체 단백질 파일(.pdb, .cif, .mmcif)을 바로 불러올 수 있습니다.")
+        uploaded_pdb = st.file_uploader(
+            "단백질 구조 파일 선택 (.pdb, .cif, .mmcif)",
+            type=["pdb", "cif", "mmcif"],
+            key="pdb_file_uploader",
+        )
+        if uploaded_pdb is not None:
+            upload_dir = WORK_ROOT / "uploads"
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", uploaded_pdb.name)
+            saved_path = upload_dir / safe_name
+            saved_path.write_bytes(uploaded_pdb.getvalue())
+
+            detected = inspect_pdb_ligands(saved_path, fetch_ccd=False)
+            lig_summary = (
+                ", ".join(f"{l.resname}({l.num_atoms} atoms)" for l in detected[:5])
+                if detected
+                else "감지된 공결정 리간드 없음 (Apo 구조)"
+            )
+            st.info(
+                f"**업로드됨:** `{uploaded_pdb.name}` ({len(uploaded_pdb.getvalue()) / 1024:.1f} KB) · **공결정 리간드:** {lig_summary}"
+            )
+
+            ub1, ub2 = st.columns(2)
+            if ub1.button("📁 이 파일 선택하기", use_container_width=True):
+                st.session_state["selected_pdb_id"] = uploaded_pdb.name
+                st.session_state["uploaded_pdb_path"] = str(saved_path.resolve())
+                st.session_state["prepared_receptor"] = None
+                st.session_state["prepared_ligand"] = None
+                st.session_state["docking_result"] = None
+                render_sidebar_status()
+                st.success(f"`{uploaded_pdb.name}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
+
+            if ub2.button("⚡ 업로드 파일 바로 pH 7.4 전처리", type="primary", use_container_width=True):
+                safe_dir = re.sub(r"[^A-Za-z0-9_-]+", "_", saved_path.stem).strip("_") or "uploaded"
+                with st.spinner(f"`{uploaded_pdb.name}` OpenMM pH 7.4 전처리 중..."):
+                    rec = prepare_receptor(
+                        pdb_id_or_path=saved_path,
+                        work_dir=WORK_ROOT / f"upload_{safe_dir}",
+                        ph=7.4,
+                    )
+                    st.session_state["selected_pdb_id"] = uploaded_pdb.name
+                    st.session_state["uploaded_pdb_path"] = str(saved_path.resolve())
+                    st.session_state["prepared_receptor"] = rec
+                    st.session_state["prepared_ligand"] = None
+                    st.session_state["docking_result"] = None
+                render_sidebar_status()
+                st.success(f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리] 또는 [3. 도킹 실행] 탭으로 이동하세요.")
 
     # ------------------------------------------------------------------
     # TAB 2: Receptor Prep, Ligand Input & Docking Box
     # ------------------------------------------------------------------
     with tab2:
         st.subheader("단백질 전처리 (PDBFixer + OpenMM pH 7.4)")
+        uploaded_path_str: Optional[str] = st.session_state["uploaded_pdb_path"]
+        using_local_file = bool(uploaded_path_str and Path(uploaded_path_str).exists())
+
+        if using_local_file:
+            info_c, sw_c = st.columns([4, 1.5], vertical_alignment="center")
+            info_c.info(f"📁 업로드된 로컬 파일 사용 중: **`{st.session_state['selected_pdb_id']}`**")
+            if sw_c.button("🔄 RCSB ID 입력으로 전환", use_container_width=True):
+                st.session_state["uploaded_pdb_path"] = None
+                st.session_state["selected_pdb_id"] = "1HSG"
+                render_sidebar_status()
+                st.rerun()
+
         c1, c2, c3, c4 = st.columns([2, 1.5, 1.5, 1.5])
-        pdb_id_input = c1.text_input("PDB ID", value=st.session_state["selected_pdb_id"])
+        if using_local_file:
+            c1.text_input("로컬 구조 파일", value=st.session_state["selected_pdb_id"], disabled=True)
+            pdb_id_input = st.session_state["selected_pdb_id"]
+        else:
+            pdb_id_input = c1.text_input("PDB ID", value=st.session_state["selected_pdb_id"])
         ph_val = c2.number_input("목표 pH", min_value=4.0, max_value=10.0, value=7.4, step=0.2)
-        lig_res_hint = c3.text_input("공결정 리간드 ID (선택)", value="MK1" if pdb_id_input.upper() == "1HSG" else "")
+        lig_res_hint = c3.text_input(
+            "공결정 리간드 ID (선택)",
+            value="MK1" if (not using_local_file and pdb_id_input.upper() == "1HSG") else "",
+        )
         keep_waters = c4.checkbox("결정수(HOH) 보존", value=False)
 
-        if st.button("⚙️ 단백질 다운로드 & 전처리 실행", type="primary"):
-            with st.spinner(f"{pdb_id_input.upper()} 다운로드 및 OpenMM pH {ph_val:.1f} 양성자화 중..."):
+        prep_btn_label = "⚙️ 업로드 단백질 전처리 실행" if using_local_file else "⚙️ 단백질 다운로드 & 전처리 실행"
+        if st.button(prep_btn_label, type="primary"):
+            if using_local_file and uploaded_path_str:
+                src_path = Path(uploaded_path_str)
+                safe_dir = re.sub(r"[^A-Za-z0-9_-]+", "_", src_path.stem).strip("_") or "uploaded"
+                target_input: str | Path = src_path
+                target_work_dir = WORK_ROOT / f"upload_{safe_dir}"
+                display_label = st.session_state["selected_pdb_id"]
+            else:
+                clean_id = pdb_id_input.strip().upper()
+                target_input = clean_id
+                target_work_dir = WORK_ROOT / clean_id
+                display_label = clean_id
+
+            with st.spinner(f"`{display_label}` OpenMM pH {ph_val:.1f} 양성자화 중..."):
                 rec = prepare_receptor(
-                    pdb_id_or_path=pdb_id_input.strip().upper(),
-                    work_dir=WORK_ROOT / pdb_id_input.strip().upper(),
+                    pdb_id_or_path=target_input,
+                    work_dir=target_work_dir,
                     ph=float(ph_val),
                     ligand_resname=lig_res_hint.strip().upper() or None,
                     keep_waters=keep_waters,
                 )
-                st.session_state["selected_pdb_id"] = rec.pdb_id
+                st.session_state["selected_pdb_id"] = display_label
                 st.session_state["prepared_receptor"] = rec
                 st.session_state["docking_result"] = None
             render_sidebar_status()
-            st.success(f"`{rec.pdb_id}` 전처리 완료 ({rec.backend})")
+            st.success(f"`{display_label}` 전처리 완료 ({rec.backend})")
 
         rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         if rec is not None:

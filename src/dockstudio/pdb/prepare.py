@@ -340,7 +340,8 @@ def prepare_receptor(
         raw_path = download_structure(pdb_id, out_dir / "raw")
     else:
         raw_path = Path(raw_input)
-        pdb_id = raw_path.stem.upper()
+        safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_path.stem).strip("_")
+        pdb_id = (safe_stem or "UPLOADED").upper()
 
     raw_lines = _read_as_pdb_lines(raw_path)
     detected_ligands = inspect_pdb_ligands(raw_path, fetch_ccd=True)
