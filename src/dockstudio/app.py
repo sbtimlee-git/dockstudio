@@ -157,13 +157,101 @@ def render_3dmol_viewer(
         background: #334155;
         border-color: #94a3b8;
       }}
+      .ds-zoom-panel {{
+        position: absolute;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 15;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 6px;
+        background: rgba(15, 23, 42, 0.86);
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        border-radius: 12px;
+        user-select: none;
+        backdrop-filter: blur(4px);
+      }}
+      .ds-zoom-pct {{
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        color: #38bdf8;
+        min-width: 38px;
+        text-align: center;
+      }}
+      .ds-zoom-btn {{
+        width: 26px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid #475569;
+        background: #1e293b;
+        color: #f1f5f9;
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }}
+      .ds-zoom-btn:hover {{
+        background: #334155;
+        border-color: #94a3b8;
+      }}
+      .ds-zoom-track {{
+        position: relative;
+        width: 8px;
+        height: 150px;
+        background: #334155;
+        border-radius: 999px;
+        cursor: ns-resize;
+        margin: 4px 0;
+      }}
+      .ds-zoom-fill {{
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: linear-gradient(180deg, #38bdf8, #0284c7);
+        border-radius: 999px;
+        pointer-events: none;
+      }}
+      .ds-zoom-thumb {{
+        position: absolute;
+        left: 50%;
+        width: 18px;
+        height: 18px;
+        transform: translate(-50%, 50%);
+        background: #f8fafc;
+        border: 2px solid #38bdf8;
+        border-radius: 50%;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+        cursor: grab;
+      }}
+      .ds-zoom-thumb:active {{
+        cursor: grabbing;
+        transform: translate(-50%, 50%) scale(1.12);
+      }}
     </style>
     {toolbar_html}
     <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
       <div id="viewer" style="width: 100%; height: 100%;"></div>
       <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.78); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: none;">
-        <span>💡 단백질 잔기를 <b>클릭</b>하면 작용기 Ball-and-Stick 표시를 직접 켜고 끌 수 있습니다</span>
+        <span>💡 <b>좌클릭</b>: 회전 | <b>우클릭</b>: 평행이동 | <b>휠·우측 바</b>: 확대/축소 | <b>잔기 클릭</b>: 작용기 토글</span>
         <span id="picked-info" style="margin-left: 8px; color: #fbbf24; font-weight: 600;"></span>
+      </div>
+      <div class="ds-zoom-panel" id="zoom-panel" title="위아래로 드래그하거나 +/- 버튼으로 확대/축소">
+        <div class="ds-zoom-pct" id="zoom-pct">100%</div>
+        <button type="button" class="ds-zoom-btn" id="zoom-in-btn" title="확대">+</button>
+        <div class="ds-zoom-track" id="zoom-track">
+          <div class="ds-zoom-fill" id="zoom-fill" style="height: 50%;"></div>
+          <div class="ds-zoom-thumb" id="zoom-thumb" style="bottom: 50%;"></div>
+        </div>
+        <button type="button" class="ds-zoom-btn" id="zoom-out-btn" title="축소">−</button>
       </div>
     </div>
     <script src="https://3dmol.org/build/3Dmol-min.js"></script>
@@ -364,7 +452,152 @@ def render_3dmol_viewer(
         bindToggle("chk-int", "showInteractions");
         bindToggle("chk-box", "showBox");
 
+        const CAMERA_Z = 150.0;
+        const ZOOM_MIN = 0.25;  // 25%
+        const ZOOM_MAX = 4.0;   // 400%
         let defaultView = null;
+
+        const zoomPctEl = document.getElementById("zoom-pct");
+        const zoomTrackEl = document.getElementById("zoom-track");
+        const zoomFillEl = document.getElementById("zoom-fill");
+        const zoomThumbEl = document.getElementById("zoom-thumb");
+        const zoomInBtn = document.getElementById("zoom-in-btn");
+        const zoomOutBtn = document.getElementById("zoom-out-btn");
+
+        function getCurrentZoomRatio() {{
+          if (!defaultView) return 1.0;
+          const v = viewer.getView();
+          const defDist = Math.max(1.0, CAMERA_Z - defaultView[3]);
+          const curDist = Math.max(1.0, CAMERA_Z - v[3]);
+          return defDist / curDist;
+        }}
+
+        function ratioToSliderNorm(ratio) {{
+          const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, ratio));
+          const logMin = Math.log(ZOOM_MIN);
+          const logMax = Math.log(ZOOM_MAX);
+          return (Math.log(clamped) - logMin) / (logMax - logMin);
+        }}
+
+        function sliderNormToRatio(norm) {{
+          const c = Math.min(1.0, Math.max(0.0, norm));
+          const logMin = Math.log(ZOOM_MIN);
+          const logMax = Math.log(ZOOM_MAX);
+          return Math.exp(logMin + c * (logMax - logMin));
+        }}
+
+        function syncZoomUI() {{
+          const ratio = getCurrentZoomRatio();
+          const pct = Math.round(ratio * 100);
+          if (zoomPctEl) zoomPctEl.textContent = pct + "%";
+          const normPct = (ratioToSliderNorm(ratio) * 100).toFixed(1) + "%";
+          if (zoomFillEl) zoomFillEl.style.height = normPct;
+          if (zoomThumbEl) zoomThumbEl.style.bottom = normPct;
+        }}
+
+        function applyZoomRatio(targetRatio) {{
+          if (!defaultView) return;
+          const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, targetRatio));
+          const defDist = Math.max(1.0, CAMERA_Z - defaultView[3]);
+          const newZ = Math.min(CAMERA_Z - 2.0, CAMERA_Z - (defDist / clamped));
+          const v = viewer.getView();
+          v[3] = newZ;
+          viewer.setView(v);
+          viewer.render();
+          syncZoomUI();
+          persistCamera();
+        }}
+
+        // Vertical zoom slider pointer interaction
+        if (zoomTrackEl) {{
+          let draggingZoom = false;
+          function updateZoomFromClientY(clientY) {{
+            const rect = zoomTrackEl.getBoundingClientRect();
+            const norm = 1.0 - (clientY - rect.top) / Math.max(1, rect.height);
+            applyZoomRatio(sliderNormToRatio(norm));
+          }}
+          zoomTrackEl.addEventListener("pointerdown", function(e) {{
+            e.preventDefault();
+            e.stopPropagation();
+            draggingZoom = true;
+            if (zoomTrackEl.setPointerCapture) {{
+              try {{ zoomTrackEl.setPointerCapture(e.pointerId); }} catch (err) {{}}
+            }}
+            updateZoomFromClientY(e.clientY);
+          }});
+          window.addEventListener("pointermove", function(e) {{
+            if (!draggingZoom) return;
+            updateZoomFromClientY(e.clientY);
+          }});
+          window.addEventListener("pointerup", function() {{
+            draggingZoom = false;
+          }});
+        }}
+        if (zoomInBtn) {{
+          zoomInBtn.addEventListener("click", function(e) {{
+            e.stopPropagation();
+            applyZoomRatio(getCurrentZoomRatio() * 1.2);
+          }});
+        }}
+        if (zoomOutBtn) {{
+          zoomOutBtn.addEventListener("click", function(e) {{
+            e.stopPropagation();
+            applyZoomRatio(getCurrentZoomRatio() / 1.2);
+          }});
+        }}
+
+        // Right-click drag -> Pan (translate modelGroup.position so left-drag stays rotate & wheel stays zoom)
+        let isPanning = false;
+        let panStartX = 0;
+        let panStartY = 0;
+        let panStartView = null;
+
+        elem.addEventListener("contextmenu", function(e) {{
+          e.preventDefault();
+        }});
+
+        elem.addEventListener("mousedown", function(e) {{
+          if (e.button === 2) {{
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            isPanning = true;
+            panStartX = e.clientX;
+            panStartY = e.clientY;
+            panStartView = viewer.getView().slice();
+            elem.style.cursor = "grabbing";
+          }}
+        }}, true);
+
+        window.addEventListener("mousemove", function(e) {{
+          if (!isPanning || !panStartView) return;
+          e.preventDefault();
+          const dx = e.clientX - panStartX;
+          const dy = e.clientY - panStartY;
+          if (typeof viewer.screenOffsetToModel === "function") {{
+            const rx = (viewer.renderer && typeof viewer.renderer.getXRatio === "function")
+              ? viewer.renderer.getXRatio() : 1.0;
+            const ry = (viewer.renderer && typeof viewer.renderer.getYRatio === "function")
+              ? viewer.renderer.getYRatio() : 1.0;
+            const offset = viewer.screenOffsetToModel(rx * dx, ry * dy);
+            const v = panStartView.slice();
+            v[0] = panStartView[0] + offset.x;
+            v[1] = panStartView[1] + offset.y;
+            v[2] = panStartView[2] + offset.z;
+            viewer.setView(v);
+            viewer.render();
+          }}
+        }});
+
+        window.addEventListener("mouseup", function(e) {{
+          if (isPanning && e.button === 2) {{
+            isPanning = false;
+            panStartView = null;
+            elem.style.cursor = "";
+            persistCamera();
+          }}
+        }});
+
         const resetBtn = document.getElementById("btn-reset-view");
         if (resetBtn) {{
           resetBtn.addEventListener("click", function() {{
@@ -378,6 +611,7 @@ def render_3dmol_viewer(
               viewer.zoomTo(zoomTarget, 0);
             }}
             viewer.render();
+            syncZoomUI();
             persistCamera();
           }});
         }}
@@ -411,12 +645,12 @@ def render_3dmol_viewer(
 
         redrawScene();
 
-        // Compute canonical initial view (identity rotation + centered zoom)
+        // Compute canonical initial view (identity rotation + centered pan + default zoom)
         viewer.setView([0, 0, 0, 0, 0, 0, 0, 1]);
         viewer.zoomTo(zoomTarget, 0);
         defaultView = viewer.getView().slice();
 
-        // Restore exact previous camera angle/zoom if available
+        // Restore exact previous camera angle/pan/zoom if available
         let restoredCam = false;
         if (storageKey) {{
           try {{
@@ -435,10 +669,26 @@ def render_3dmol_viewer(
           viewer.render();
           persistCamera();
         }}
+        syncZoomUI();
 
-        elem.addEventListener("mouseup", persistCamera);
-        elem.addEventListener("wheel", persistCamera, {{ passive: true }});
-        elem.addEventListener("touchend", persistCamera, {{ passive: true }});
+        elem.addEventListener("mouseup", function() {{
+          requestAnimationFrame(function() {{
+            syncZoomUI();
+            persistCamera();
+          }});
+        }});
+        elem.addEventListener("wheel", function() {{
+          requestAnimationFrame(function() {{
+            syncZoomUI();
+            persistCamera();
+          }});
+        }}, {{ passive: true }});
+        elem.addEventListener("touchend", function() {{
+          requestAnimationFrame(function() {{
+            syncZoomUI();
+            persistCamera();
+          }});
+        }}, {{ passive: true }});
       }})();
     </script>
     """
