@@ -386,9 +386,11 @@ def main() -> None:
                     [
                         {
                             "Rank": p.rank,
-                            "Affinity (kcal/mol)": p.affinity_kcal_mol,
-                            "RMSD l.b. (Å)": p.rmsd_lb,
-                            "RMSD u.b. (Å)": p.rmsd_ub,
+                            "Affinity ΔG (kcal/mol)": p.affinity_kcal_mol,
+                            "Inter (kcal/mol)": p.inter_kcal_mol,
+                            "Intra (kcal/mol)": p.intra_kcal_mol,
+                            "RMSD l.b. vs #1 (Å)": p.rmsd_lb,
+                            "RMSD u.b. vs #1 (Å)": p.rmsd_ub,
                             "Crystal RMSD (Å)": p.rmsd_to_reference,
                         }
                         for p in res.poses

@@ -59,6 +59,8 @@ class PreparedLigand(BaseModel):
 class DockingPose(BaseModel):
     rank: int
     affinity_kcal_mol: float
+    inter_kcal_mol: Optional[float] = None
+    intra_kcal_mol: Optional[float] = None
     rmsd_lb: float = 0.0
     rmsd_ub: float = 0.0
     rmsd_to_reference: Optional[float] = None

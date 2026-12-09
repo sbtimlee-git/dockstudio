@@ -72,8 +72,16 @@ class VinaDockingEngine(DockingEngine):
         docked_pdbqt_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.pdbqt"
         v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
 
-        # Reconstruct bond-order-preserving multi-conformer RDKit molecule via Meeko
+        # Parse true rmsd_lb / rmsd_ub (relative to Pose 1) from REMARK VINA RESULT lines
         pdbqt_text = docked_pdbqt_path.read_text(encoding="utf-8")
+        vina_rmsds: List[tuple[float, float]] = []
+        for line in pdbqt_text.splitlines():
+            if line.startswith("REMARK VINA RESULT:"):
+                parts = line.split()
+                if len(parts) >= 6:
+                    vina_rmsds.append((round(float(parts[4]), 3), round(float(parts[5]), 3)))
+
+        # Reconstruct bond-order-preserving multi-conformer RDKit molecule via Meeko
         pmol = PDBQTMolecule(pdbqt_text, skip_typing=True)
         rdmols = RDKitMolCreate.from_pdbqt_mol(pmol)
         if not rdmols or rdmols[0] is None:
@@ -92,9 +100,11 @@ class VinaDockingEngine(DockingEngine):
         n_confs = combined_mol.GetNumConformers()
         for idx in range(min(len(energies), n_confs)):
             rank = idx + 1
+            # Vina.energies() columns: [total, inter, intra, torsions, intra_best_pose]
             aff = round(float(energies[idx][0]), 3)
-            rmsd_lb = round(float(energies[idx][1]), 3)
-            rmsd_ub = round(float(energies[idx][2]), 3)
+            inter_e = round(float(energies[idx][1]), 3) if len(energies[idx]) > 1 else None
+            intra_e = round(float(energies[idx][2]), 3) if len(energies[idx]) > 2 else None
+            rmsd_lb, rmsd_ub = vina_rmsds[idx] if idx < len(vina_rmsds) else (0.0, 0.0)
 
             pose_mol = Chem.Mol(combined_mol)
             pose_mol.RemoveAllConformers()
@@ -118,6 +128,8 @@ class VinaDockingEngine(DockingEngine):
                 DockingPose(
                     rank=rank,
                     affinity_kcal_mol=aff,
+                    inter_kcal_mol=inter_e,
+                    intra_kcal_mol=intra_e,
                     rmsd_lb=rmsd_lb,
                     rmsd_ub=rmsd_ub,
                     rmsd_to_reference=ref_rmsd,
