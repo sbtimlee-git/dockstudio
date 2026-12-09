@@ -66,3 +66,47 @@ def test_linker_joining_and_constrained_3d_fit() -> None:
     assert fitted.warhead_a_rmsd < 0.5
     assert fitted.warhead_b_rmsd < 0.5
     assert fitted.linker_clashes == 0
+
+    # Verify granular interaction breakdown separates Warhead A, Warhead B, and Linker
+    from dockstudio.protac import analyze_ligand_protein_contacts, analyze_protac_interactions
+
+    conf = fitted.mol_h.GetConformer()
+    # Place 3 synthetic protein residues near Warhead A, Warhead B, and Linker respectively
+    idx_a = next(iter(map_a.values()))
+    idx_b = next(iter(map_b.values()))
+    linker_indices = [
+        i for i in range(full_protac.GetNumAtoms())
+        if i not in set(map_a.values()) and i not in set(map_b.values())
+    ]
+    idx_l = linker_indices[len(linker_indices) // 2]
+    pa = conf.GetAtomPosition(idx_a)
+    pb = conf.GetAtomPosition(idx_b)
+    pl = conf.GetAtomPosition(idx_l)
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        complex_pdb = td_path / "complex.pdb"
+        complex_pdb.write_text(
+            f"ATOM      1  OD1 ASP A  10    {pa.x + 2.8:8.3f}{pa.y:8.3f}{pa.z:8.3f}  1.00  0.00           O\n"
+            f"ATOM      2  NZ  LYS B  20    {pb.x + 2.8:8.3f}{pb.y:8.3f}{pb.z:8.3f}  1.00  0.00           N\n"
+            f"ATOM      3  CD1 LEU A  30    {pl.x:8.3f}{pl.y + 3.2:8.3f}{pl.z:8.3f}  1.00  0.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        protac_sdf = td_path / "protac.sdf"
+        wa_sdf = td_path / "wa.sdf"
+        wb_sdf = td_path / "wb.sdf"
+        for p, m in [(protac_sdf, fitted.mol_h), (wa_sdf, wh_a), (wb_sdf, wh_b)]:
+            w = Chem.SDWriter(str(p))
+            w.write(m)
+            w.close()
+
+        bd = analyze_protac_interactions(complex_pdb, protac_sdf, wa_sdf, wb_sdf, ppi_contacts=[], cutoff_a=4.0)
+        assert any(c.residue_label == "A:ASP10" for c in bd.warhead_a_contacts)
+        assert any(c.residue_label == "B:LYS20" for c in bd.warhead_b_contacts)
+        assert any(c.residue_label == "A:LEU30" for c in bd.linker_contacts)
+
+        single_a = analyze_ligand_protein_contacts(complex_pdb, wa_sdf, part_name="Ligand A", cutoff_a=4.0)
+        assert any(c.residue_label == "A:ASP10" for c in single_a)
+

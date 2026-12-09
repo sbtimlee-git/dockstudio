@@ -57,6 +57,7 @@ class PPIDockingPose(BaseModel):
     translation: Tuple[float, float, float]
     metrics: PPIInterfaceMetrics
     complex_pdb_path: Optional[str] = None
+    transformed_ligand_b_sdf_path: Optional[str] = None
     l_rmsd_a: Optional[float] = None  # Mobile-protein Ca RMSD vs reference (CAPRI L-RMSD)
     cluster_size: int = 1
 

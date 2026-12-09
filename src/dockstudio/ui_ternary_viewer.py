@@ -1,4 +1,4 @@
-"""Dedicated 3Dmol.js interactive viewer for PROTAC Ternary Complexes (POI + E3 + PROTAC)."""
+"""Interactive 3Dmol.js viewer for PPI / Molecular Glue and PROTAC Ternary Complexes with granular interaction toggles."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import List, Optional
 import streamlit.components.v1 as components
 
 from dockstudio.ppi.models import PPIContact
+from dockstudio.protac.interactions import LigandPartContact
 
 
 def _parse_resi_int(resseq: str) -> int:
@@ -16,19 +17,43 @@ def _parse_resi_int(resseq: str) -> int:
     return int(m.group(0)) if m else 0
 
 
+def _serialize_lig_contacts(contacts: Optional[List[LigandPartContact]]) -> list[dict]:
+    return [
+        {
+            "chain": c.protein_chain,
+            "resi": _parse_resi_int(c.resseq),
+            "label": f"{c.protein_chain}:{c.resname}{c.resseq}",
+            "prot_xyz": list(c.protein_xyz),
+            "lig_xyz": list(c.ligand_xyz),
+            "dist": c.distance_a,
+            "ctype": c.interaction_type,
+        }
+        for c in (contacts or [])
+    ]
+
+
 def render_ternary_3dmol_viewer(
     complex_pdb_text: str,
     protac_sdf_text: Optional[str] = None,
+    ligand_a_sdf_text: Optional[str] = None,
+    ligand_b_sdf_text: Optional[str] = None,
     ppi_contacts: Optional[List[PPIContact]] = None,
+    warhead_a_contacts: Optional[List[LigandPartContact]] = None,
+    warhead_b_contacts: Optional[List[LigandPartContact]] = None,
+    linker_contacts: Optional[List[LigandPartContact]] = None,
+    label_a_part: str = "Warhead A–단백질",
+    label_b_part: str = "Warhead B–단백질",
     view_storage_key: Optional[str] = None,
     height: int = 560,
 ) -> None:
-    """Render Chain A (POI, blue) + Chain B (E3, violet) + PROTAC (cyan) + PPI interface contacts."""
+    """Render Chain A (blue) + Chain B (violet) + optional PROTAC/Ligands with granular interaction toggles."""
     complex_js = json.dumps(complex_pdb_text)
     protac_js = json.dumps(protac_sdf_text) if protac_sdf_text else "null"
+    lig_a_js = json.dumps(ligand_a_sdf_text) if ligand_a_sdf_text else "null"
+    lig_b_js = json.dumps(ligand_b_sdf_text) if ligand_b_sdf_text else "null"
     storage_key_js = json.dumps(view_storage_key)
 
-    contacts_payload = [
+    ppi_payload = [
         {
             "chain_a": c.chain_a,
             "resi_a": _parse_resi_int(c.resseq_a),
@@ -43,23 +68,45 @@ def render_ternary_3dmol_viewer(
         }
         for c in (ppi_contacts or [])
     ]
-    contacts_js = json.dumps(contacts_payload)
+    ppi_js = json.dumps(ppi_payload)
+    wha_js = json.dumps(_serialize_lig_contacts(warhead_a_contacts))
+    whb_js = json.dumps(_serialize_lig_contacts(warhead_b_contacts))
+    lnk_js = json.dumps(_serialize_lig_contacts(linker_contacts))
 
-    protac_chk_html = (
-        '<label class="ds-chk"><input type="checkbox" id="chk-protac"><span>PROTAC</span></label>'
-        if protac_sdf_text
+    has_any_lig = bool(protac_sdf_text or ligand_a_sdf_text or ligand_b_sdf_text)
+    lig_chk_label = "PROTAC" if protac_sdf_text else "리간드"
+    lig_chk_html = (
+        f'<label class="ds-chk"><input type="checkbox" id="chk-lig"><span>{lig_chk_label}</span></label>'
+        if has_any_lig
         else ""
     )
+
+    show_wha_toggle = bool(warhead_a_contacts or protac_sdf_text or ligand_a_sdf_text)
+    show_whb_toggle = bool(warhead_b_contacts or protac_sdf_text or ligand_b_sdf_text)
+    show_lnk_toggle = bool(linker_contacts or protac_sdf_text)
+
+    int_toggles = ['<label class="ds-chk"><input type="checkbox" id="chk-int-ppi"><span>단백질 간(PPI)</span></label>']
+    if show_wha_toggle:
+        int_toggles.append(
+            f'<label class="ds-chk"><input type="checkbox" id="chk-int-a"><span>{label_a_part}</span></label>'
+        )
+    if show_whb_toggle:
+        int_toggles.append(
+            f'<label class="ds-chk"><input type="checkbox" id="chk-int-b"><span>{label_b_part}</span></label>'
+        )
+    if show_lnk_toggle:
+        int_toggles.append(
+            '<label class="ds-chk"><input type="checkbox" id="chk-int-lnk"><span>링커–단백질</span></label>'
+        )
+    int_group_html = "".join(int_toggles)
 
     html = f"""
     <style>
       body {{ margin: 0; padding: 0; background: transparent; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
       .ds-toolbar {{
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 10px;
+        flex-direction: column;
+        gap: 6px;
         padding: 8px 12px;
         margin-bottom: 8px;
         background: #111827;
@@ -68,11 +115,24 @@ def render_ternary_3dmol_viewer(
         color: #f1f5f9;
         font-size: 13px;
       }}
-      .ds-toolbar-left {{
+      .ds-row {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+      }}
+      .ds-row-left {{
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 16px;
+        gap: 14px;
+      }}
+      .ds-tag {{
+        font-size: 11px;
+        font-weight: 600;
+        color: #94a3b8;
+        letter-spacing: 0.02em;
       }}
       .ds-prot-group {{
         display: inline-flex;
@@ -192,21 +252,29 @@ def render_ternary_3dmol_viewer(
     </style>
 
     <div class="ds-toolbar">
-      <div class="ds-toolbar-left">
-        <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
-        <span class="ds-prot-group">
-          <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
-          <select id="sel-prot-style" class="ds-select" title="단백질 표현 방식">
-            <option value="cartoon">Ribbon (Cartoon)</option>
-            <option value="ball_stick">Ball-and-Stick</option>
-            <option value="sphere">Space Filling</option>
-            <option value="surface">Surface</option>
-          </select>
-        </span>
-        {protac_chk_html}
-        <label class="ds-chk"><input type="checkbox" id="chk-int"><span>상호작용</span></label>
+      <div class="ds-row">
+        <div class="ds-row-left">
+          <span class="ds-tag">표시</span>
+          <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
+          <span class="ds-prot-group">
+            <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
+            <select id="sel-prot-style" class="ds-select" title="단백질 표현 방식">
+              <option value="cartoon">Ribbon (Cartoon)</option>
+              <option value="ball_stick">Ball-and-Stick</option>
+              <option value="sphere">Space Filling</option>
+              <option value="surface">Surface</option>
+            </select>
+          </span>
+          {lig_chk_html}
+        </div>
+        <button id="btn-reset-view" class="ds-btn" title="카메라 시점 초기화">↺ 시점 초기화</button>
       </div>
-      <button id="btn-reset-view" class="ds-btn" title="카메라 시점 초기화">↺ 시점 초기화</button>
+      <div class="ds-row" style="border-top: 1px solid #1e293b; padding-top: 6px;">
+        <div class="ds-row-left">
+          <span class="ds-tag">상호작용</span>
+          {int_group_html}
+        </div>
+      </div>
     </div>
 
     <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
@@ -234,23 +302,42 @@ def render_ternary_3dmol_viewer(
         const viewer = $3Dmol.createViewer(elem, {{ backgroundColor: "#0f172a" }});
 
         viewer.addModel({complex_js}, "pdb");
+
         const protacData = {protac_js};
-        let mProtac = null;
+        const ligAData = {lig_a_js};
+        const ligBData = {lig_b_js};
+
+        let mProtac = null, mLigA = null, mLigB = null;
         let zoomTarget = {{ model: 0 }};
+
         if (protacData) {{
           mProtac = viewer.addModel(protacData, "sdf");
           zoomTarget = {{ model: mProtac.getID() }};
+        }} else {{
+          if (ligAData) {{
+            mLigA = viewer.addModel(ligAData, "sdf");
+            zoomTarget = {{ model: mLigA.getID() }};
+          }}
+          if (ligBData) {{
+            mLigB = viewer.addModel(ligBData, "sdf");
+          }}
         }}
 
-        const contacts = {contacts_js};
+        const ppiContacts = {ppi_js};
+        const whaContacts = {wha_js};
+        const whbContacts = {whb_js};
+        const lnkContacts = {lnk_js};
         const storageKey = {storage_key_js};
 
         const state = {{
           showBallStick: true,
           showProtein: true,
           proteinStyle: "cartoon",
-          showProtac: true,
-          showInteractions: true,
+          showLigands: true,
+          showIntPPI: true,
+          showIntA: true,
+          showIntB: true,
+          showIntLnk: true,
         }};
 
         if (storageKey) {{
@@ -271,28 +358,81 @@ def render_ternary_3dmol_viewer(
           }} catch (e) {{}}
         }}
 
-        // Highlight salt-bridge and H-bond interface residues on both Chain A and Chain B
-        const activeResidues = new Map();
-        for (const c of contacts) {{
-          if (c.ctype === "Salt bridge" || c.ctype === "H-bond candidate") {{
-            activeResidues.set("A:" + c.resi_a, {{ chain: "A", resi: c.resi_a, label: c.label_a, xyz: c.xyz_a }});
-            activeResidues.set("B:" + c.resi_b, {{ chain: "B", resi: c.resi_b, label: c.label_b, xyz: c.xyz_b }});
+        // User-clicked extra residues
+        const manualResidues = new Map();
+        let surfaceActive = false;
+
+        function buildActiveResidues() {{
+          const resMap = new Map();
+          if (state.showIntPPI) {{
+            let added = 0;
+            for (const c of ppiContacts) {{
+              if (c.ctype === "Salt bridge" || c.ctype === "H-bond candidate") {{
+                resMap.set("A:" + c.resi_a, {{ chain: "A", resi: c.resi_a, label: c.label_a, xyz: c.xyz_a }});
+                resMap.set("B:" + c.resi_b, {{ chain: "B", resi: c.resi_b, label: c.label_b, xyz: c.xyz_b }});
+                added++;
+              }}
+            }}
+            if (added === 0) {{
+              for (const c of ppiContacts.slice(0, 5)) {{
+                resMap.set("A:" + c.resi_a, {{ chain: "A", resi: c.resi_a, label: c.label_a, xyz: c.xyz_a }});
+                resMap.set("B:" + c.resi_b, {{ chain: "B", resi: c.resi_b, label: c.label_b, xyz: c.xyz_b }});
+              }}
+            }}
           }}
-        }}
-        if (activeResidues.size === 0) {{
-          for (const c of contacts.slice(0, 6)) {{
-            activeResidues.set("A:" + c.resi_a, {{ chain: "A", resi: c.resi_a, label: c.label_a, xyz: c.xyz_a }});
-            activeResidues.set("B:" + c.resi_b, {{ chain: "B", resi: c.resi_b, label: c.label_b, xyz: c.xyz_b }});
+          function addLigContacts(list) {{
+            for (const c of list) {{
+              if (c.ctype.indexOf("Polar") !== -1) {{
+                resMap.set(c.chain + ":" + c.resi, {{ chain: c.chain, resi: c.resi, label: c.label, xyz: c.prot_xyz }});
+              }}
+            }}
           }}
+          if (state.showIntA) addLigContacts(whaContacts);
+          if (state.showIntB) addLigContacts(whbContacts);
+          if (state.showIntLnk) addLigContacts(lnkContacts);
+
+          manualResidues.forEach((v, k) => {{
+            if (v === null) resMap.delete(k);
+            else resMap.set(k, v);
+          }});
+          return resMap;
         }}
 
-        let surfaceActive = false;
+        function drawLigContactLines(list, lineColor, labelColor) {{
+          for (const c of list) {{
+            const isPolar = c.ctype.indexOf("Polar") !== -1;
+            if (!isPolar) continue;
+            viewer.addCylinder({{
+              start: {{ x: c.lig_xyz[0], y: c.lig_xyz[1], z: c.lig_xyz[2] }},
+              end: {{ x: c.prot_xyz[0], y: c.prot_xyz[1], z: c.prot_xyz[2] }},
+              radius: 0.055,
+              dashed: true,
+              dashLength: 0.20,
+              gapLength: 0.14,
+              color: lineColor,
+              fromCap: 1,
+              toCap: 1
+            }});
+            viewer.addLabel(c.dist.toFixed(2) + " Å", {{
+              position: {{
+                x: (c.lig_xyz[0] + c.prot_xyz[0]) / 2,
+                y: (c.lig_xyz[1] + c.prot_xyz[1]) / 2,
+                z: (c.lig_xyz[2] + c.prot_xyz[2]) / 2
+              }},
+              backgroundColor: "rgba(0,0,0,0.65)",
+              fontColor: labelColor,
+              fontSize: 10,
+              inFront: true
+            }});
+          }}
+        }}
 
         function redrawScene() {{
           viewer.removeAllLabels();
           viewer.removeAllShapes();
 
-          const hasHighlights = state.showBallStick && activeResidues.size > 0;
+          const activeRes = buildActiveResidues();
+          const hasHighlights = state.showBallStick && activeRes.size > 0;
           const wantSurface = state.showProtein && state.proteinStyle === "surface";
           if (!wantSurface && surfaceActive) {{
             viewer.removeAllSurfaces();
@@ -334,9 +474,10 @@ def render_ternary_3dmol_viewer(
             viewer.setStyle({{ model: 0 }}, {{}});
           }}
 
+          const anyIntOn = state.showIntPPI || state.showIntA || state.showIntB || state.showIntLnk;
           if (state.showBallStick) {{
             const replace = state.showProtein && (state.proteinStyle === "ball_stick" || state.proteinStyle === "sphere");
-            activeResidues.forEach((r) => {{
+            activeRes.forEach((r) => {{
               const sel = {{ model: 0, chain: r.chain, resi: r.resi }};
               const stObj = {{
                 stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
@@ -344,7 +485,7 @@ def render_ternary_3dmol_viewer(
               }};
               if (replace) viewer.setStyle(sel, stObj);
               else viewer.addStyle(sel, stObj);
-              if (state.showInteractions && r.xyz) {{
+              if (anyIntOn && r.xyz) {{
                 viewer.addLabel(r.label, {{
                   position: {{ x: r.xyz[0], y: r.xyz[1], z: r.xyz[2] }},
                   backgroundColor: "rgba(15, 23, 42, 0.82)",
@@ -358,23 +499,32 @@ def render_ternary_3dmol_viewer(
             }});
           }}
 
+          // Render PROTAC or independent Ligand A / Ligand B
           if (mProtac) {{
-            if (state.showProtac) {{
-              mProtac.setStyle({{}}, {{
-                stick: {{ colorscheme: "cyanCarbon", radius: 0.23 }},
-                sphere: {{ colorscheme: "cyanCarbon", scale: 0.27 }}
-              }});
-            }} else {{
-              mProtac.setStyle({{}}, {{}});
-            }}
+            mProtac.setStyle({{}}, state.showLigands ? {{
+              stick: {{ colorscheme: "cyanCarbon", radius: 0.23 }},
+              sphere: {{ colorscheme: "cyanCarbon", scale: 0.27 }}
+            }} : {{}});
+          }}
+          if (mLigA) {{
+            mLigA.setStyle({{}}, state.showLigands ? {{
+              stick: {{ colorscheme: "cyanCarbon", radius: 0.22 }},
+              sphere: {{ colorscheme: "cyanCarbon", scale: 0.26 }}
+            }} : {{}});
+          }}
+          if (mLigB) {{
+            mLigB.setStyle({{}}, state.showLigands ? {{
+              stick: {{ colorscheme: "greenCarbon", radius: 0.22 }},
+              sphere: {{ colorscheme: "greenCarbon", scale: 0.26 }}
+            }} : {{}});
           }}
 
-          if (state.showInteractions) {{
-            for (const c of contacts) {{
+          // 1. Protein-Protein Interaction lines
+          if (state.showIntPPI) {{
+            for (const c of ppiContacts) {{
               const isSB = c.ctype === "Salt bridge";
               const isHB = c.ctype === "H-bond candidate";
               if (!isSB && !isHB) continue;
-              const col = isSB ? "#f472b6" : "#fde047";
               viewer.addCylinder({{
                 start: {{ x: c.xyz_a[0], y: c.xyz_a[1], z: c.xyz_a[2] }},
                 end: {{ x: c.xyz_b[0], y: c.xyz_b[1], z: c.xyz_b[2] }},
@@ -382,7 +532,7 @@ def render_ternary_3dmol_viewer(
                 dashed: true,
                 dashLength: 0.24,
                 gapLength: 0.15,
-                color: col,
+                color: isSB ? "#f472b6" : "#fde047",
                 fromCap: 1,
                 toCap: 1
               }});
@@ -399,6 +549,13 @@ def render_ternary_3dmol_viewer(
               }});
             }}
           }}
+
+          // 2. Warhead/Ligand A - Protein lines (Sky Blue)
+          if (state.showIntA) drawLigContactLines(whaContacts, "#38bdf8", "#bae6fd");
+          // 3. Warhead/Ligand B - Protein lines (Violet)
+          if (state.showIntB) drawLigContactLines(whbContacts, "#c084fc", "#e9d5ff");
+          // 4. Linker - Protein lines (Emerald Green)
+          if (state.showIntLnk) drawLigContactLines(lnkContacts, "#4ade80", "#bbf7d0");
 
           viewer.render();
         }}
@@ -429,8 +586,11 @@ def render_ternary_3dmol_viewer(
         }}
         bindToggle("chk-bs", "showBallStick");
         bindToggle("chk-prot", "showProtein");
-        bindToggle("chk-protac", "showProtac");
-        bindToggle("chk-int", "showInteractions");
+        bindToggle("chk-lig", "showLigands");
+        bindToggle("chk-int-ppi", "showIntPPI");
+        bindToggle("chk-int-a", "showIntA");
+        bindToggle("chk-int-b", "showIntB");
+        bindToggle("chk-int-lnk", "showIntLnk");
         syncProtStyle();
 
         // Zoom bar & inverted wheel
@@ -527,11 +687,12 @@ def render_ternary_3dmol_viewer(
           if (!atom) return;
           const key = atom.chain + ":" + atom.resi;
           const lbl = atom.chain + ":" + atom.resn + atom.resi;
-          if (activeResidues.has(key)) {{
-            activeResidues.delete(key);
+          const curActive = buildActiveResidues();
+          if (curActive.has(key)) {{
+            manualResidues.set(key, null);
             pickedInfo.textContent = "해제: " + lbl;
           }} else {{
-            activeResidues.set(key, {{ chain: atom.chain, resi: atom.resi, label: lbl, xyz: [atom.x, atom.y, atom.z] }});
+            manualResidues.set(key, {{ chain: atom.chain, resi: atom.resi, label: lbl, xyz: [atom.x, atom.y, atom.z] }});
             if (!state.showBallStick) {{
               state.showBallStick = true;
               const el = document.getElementById("chk-bs");
@@ -555,10 +716,11 @@ def render_ternary_3dmol_viewer(
         redrawScene();
         viewer.setView([0, 0, 0, 0, 0, 0, 0, 1]);
         viewer.zoomTo(zoomTarget, 0);
-        // Zoom out slightly so both POI and E3 proteins frame nicely around PROTAC
-        const v0 = viewer.getView();
-        v0[3] = CAMERA_Z - (CAMERA_Z - v0[3]) * 1.45;
-        viewer.setView(v0);
+        if (protacData || ligAData) {{
+          const v0 = viewer.getView();
+          v0[3] = CAMERA_Z - (CAMERA_Z - v0[3]) * 1.45;
+          viewer.setView(v0);
+        }}
         defaultView = viewer.getView().slice();
 
         let restored = false;
@@ -578,4 +740,4 @@ def render_ternary_3dmol_viewer(
       }})();
     </script>
     """
-    components.html(html, height=height + 64)
+    components.html(html, height=height + 96)

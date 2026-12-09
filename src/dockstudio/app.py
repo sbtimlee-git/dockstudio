@@ -37,10 +37,13 @@ from dockstudio.pdb import (
     prepare_receptor,
     search_pdb,
 )
+from dockstudio.ppi import PPIDockingEngine, PPIDockingResult
 from dockstudio.protac import (
     BUILTIN_LINKERS,
     PROTACDockingPipeline,
     TernaryDockingResult,
+    analyze_ligand_protein_contacts,
+    analyze_protac_interactions,
     prepare_5t35_example,
 )
 from dockstudio.ui_ternary_viewer import render_ternary_3dmol_viewer
@@ -838,6 +841,15 @@ def main() -> None:
         ("box_version", 0),
         ("batch_summary", None),
         ("batch_smiles_text", ""),
+        ("ppi_a_label", None),
+        ("ppi_a_pdb", None),
+        ("ppi_a_lig_label", None),
+        ("ppi_a_lig_sdf", None),
+        ("ppi_b_label", None),
+        ("ppi_b_pdb", None),
+        ("ppi_b_lig_label", None),
+        ("ppi_b_lig_sdf", None),
+        ("ppi_result", None),
         ("protac_poi_label", None),
         ("protac_poi_pdb", None),
         ("protac_wha_label", None),
@@ -877,8 +889,19 @@ def main() -> None:
             st.success("1HSG 전처리 완료! [2. 전처리 & 포켓], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
 
         if st.button("5T35 (BRD4 + VHL / MZ1 PROTAC)", use_container_width=True):
-            with st.spinner("5T35 (Holo-BRD4+JQ1 / Holo-VHL+VH032 / MZ1) 준비 중..."):
+            with st.spinner("5T35 (BRD4+JQ1 / VHL+VH032 / MZ1) 준비 중..."):
                 ex = prepare_5t35_example(WORK_ROOT / "example_5t35")
+                # Populate Tab 5 (PPI / Molecular Glue)
+                st.session_state["ppi_a_label"] = ex["poi_label"]
+                st.session_state["ppi_a_pdb"] = ex["poi_pdb"]
+                st.session_state["ppi_a_lig_label"] = ex["warhead_a_label"]
+                st.session_state["ppi_a_lig_sdf"] = ex["warhead_a_sdf"]
+                st.session_state["ppi_b_label"] = ex["e3_label"]
+                st.session_state["ppi_b_pdb"] = ex["e3_pdb"]
+                st.session_state["ppi_b_lig_label"] = ex["warhead_b_label"]
+                st.session_state["ppi_b_lig_sdf"] = ex["warhead_b_sdf"]
+                st.session_state["ppi_result"] = None
+                # Populate Tab 6 (PROTAC Ternary Complex)
                 st.session_state["protac_poi_label"] = ex["poi_label"]
                 st.session_state["protac_poi_pdb"] = ex["poi_pdb"]
                 st.session_state["protac_wha_label"] = ex["warhead_a_label"]
@@ -891,7 +914,7 @@ def main() -> None:
                 st.session_state["protac_ref_e3_pdb"] = ex["reference_e3_pdb"]
                 st.session_state["protac_ref_sdf"] = ex["reference_protac_sdf"]
                 st.session_state["protac_result"] = None
-            st.success("5T35 PROTAC 예제 준비 완료! [5. PROTAC 삼중복합체] 탭으로 이동하세요.")
+            st.success("5T35 예제 준비 완료! [5. PPI 분석] 또는 [6. PROTAC 삼중복합체] 탭으로 이동하세요.")
 
         st.divider()
         st.subheader("현재 세션 상태")
@@ -902,11 +925,12 @@ def main() -> None:
         lig_state: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
         res_state: Optional[DockingResult] = st.session_state["docking_result"]
         batch_state: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
+        ppi_state: Optional[PPIDockingResult] = st.session_state["ppi_result"]
         protac_state: Optional[TernaryDockingResult] = st.session_state["protac_result"]
         dock_status = (
             "🔄 실행 중..."
             if docking_running
-            else ("✅ 완료" if (res_state or batch_state or protac_state) else "⏳ 대기")
+            else ("✅ 완료" if (res_state or batch_state or ppi_state or protac_state) else "⏳ 대기")
         )
         with sidebar_status_slot.container():
             st.write(f"**PDB 파일:** `{st.session_state['selected_pdb_id']}`")
@@ -916,14 +940,15 @@ def main() -> None:
 
     render_sidebar_status()
 
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
         [
             "1. PDB 검색 / 업로드",
             "2. 구조 전처리 & 포켓/리간드",
             "3. 단일 Docking & 3D 분석",
             "4. 배치 스크리닝 (다중 분자)",
-            "5. PROTAC 삼중복합체",
-            "6. MD & 확장 로드맵",
+            "5. PPI 분석 (Glue / 일반)",
+            "6. PROTAC 삼중복합체",
+            "7. MD & 확장 로드맵",
         ]
     )
 
@@ -1737,21 +1762,329 @@ def main() -> None:
                     )
 
     # ------------------------------------------------------------------
-    # TAB 5: PROTAC Ternary Complex Docking (Holo-POI + Holo-E3 + Linker)
+    # TAB 5: General & Molecular Glue PPI Analysis (Ligands Optional, No Exit Vector)
     # ------------------------------------------------------------------
     with tab5:
-        st.subheader("🧬 PROTAC 삼중복합체 도킹 (Holo-POI + Holo-E3 + Linker)")
+        st.subheader("🤝 PPI 분석 (일반 단백질–단백질 / Molecular Glue 대응)")
         st.caption(
-            "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 제약 PPI 도킹을 수행한 뒤, "
-            "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 삼중복합체와 OpenMM MD 번들을 생성합니다."
+            "리간드 출구 지정 없이 두 단백질(Apo–Apo, Holo–Apo [Molecular Glue], Holo–Holo)의 표면 결합 배치를 탐색하고, "
+            "**단백질 간** 및 **각 리간드–단백질 간** 상호작용을 분리해 분석합니다."
         )
 
-        # Section 1: Holo Unit A & Holo Unit B Inputs
-        ha_col, hb_col = st.columns(2)
         cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
         cur_single_rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         cur_single_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
 
+        pa_col, pb_col = st.columns(2)
+        with pa_col:
+            st.markdown("#### 🔵 단백질 A (고정)")
+            if cur_single_rec is not None:
+                if st.button("📥 현재 전처리/도킹 결과 → 단백질 A로 가져오기", use_container_width=True, key="ppi_import_a"):
+                    st.session_state["ppi_a_label"] = st.session_state["selected_pdb_id"]
+                    st.session_state["ppi_a_pdb"] = cur_single_rec.receptor_pdb_path
+                    if cur_single_res is not None:
+                        p_sdf = WORK_ROOT / "ppi_inputs" / f"ligA_{cur_single_rec.pdb_id}.sdf"
+                        p_sdf.parent.mkdir(parents=True, exist_ok=True)
+                        p_sdf.write_text(extract_single_pose_sdf(cur_single_res.docked_sdf_path, 1), encoding="utf-8")
+                        st.session_state["ppi_a_lig_label"] = cur_single_lig.name if cur_single_lig else "docked_lig_A"
+                        st.session_state["ppi_a_lig_sdf"] = str(p_sdf.resolve())
+                    else:
+                        st.session_state["ppi_a_lig_label"] = None
+                        st.session_state["ppi_a_lig_sdf"] = None
+                    st.success("단백질 A에 반영했습니다.")
+
+            up_pa = st.file_uploader("단백질 A (.pdb / .cif, 필수)", type=["pdb", "cif", "mmcif"], key="ppi_up_a")
+            if up_pa is not None:
+                p_out = WORK_ROOT / "ppi_inputs" / f"protA_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_pa.name)}"
+                p_out.parent.mkdir(parents=True, exist_ok=True)
+                p_out.write_bytes(up_pa.getvalue())
+                st.session_state["ppi_a_label"] = up_pa.name
+                st.session_state["ppi_a_pdb"] = str(p_out.resolve())
+
+            up_la = st.file_uploader("리간드 A / Molecular Glue (.sdf, 선택)", type=["sdf", "mol"], key="ppi_up_la")
+            if up_la is not None:
+                l_out = WORK_ROOT / "ppi_inputs" / f"ligA_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_la.name)}"
+                l_out.parent.mkdir(parents=True, exist_ok=True)
+                l_out.write_bytes(up_la.getvalue())
+                st.session_state["ppi_a_lig_label"] = up_la.name
+                st.session_state["ppi_a_lig_sdf"] = str(l_out.resolve())
+
+            if st.session_state["ppi_a_lig_sdf"]:
+                if st.button("🗑️ 리간드 A 제거 (Apo로 전환)", key="ppi_clear_la"):
+                    st.session_state["ppi_a_lig_sdf"] = None
+                    st.session_state["ppi_a_lig_label"] = None
+                    st.rerun()
+
+            if st.session_state["ppi_a_pdb"]:
+                lig_a_txt = f" + `{st.session_state['ppi_a_lig_label']}`" if st.session_state["ppi_a_lig_sdf"] else " (Apo)"
+                st.success(f"✅ 단백질 A: `{st.session_state['ppi_a_label']}`{lig_a_txt}")
+            else:
+                st.info("단백질 A를 업로드하거나 왼쪽 사이드바 **Example → 5T35**를 불러오세요.")
+
+        with pb_col:
+            st.markdown("#### 🟣 단백질 B (탐색 대상)")
+            if cur_single_rec is not None:
+                if st.button("📥 현재 전처리/도킹 결과 → 단백질 B로 가져오기", use_container_width=True, key="ppi_import_b"):
+                    st.session_state["ppi_b_label"] = st.session_state["selected_pdb_id"]
+                    st.session_state["ppi_b_pdb"] = cur_single_rec.receptor_pdb_path
+                    if cur_single_res is not None:
+                        p_sdf = WORK_ROOT / "ppi_inputs" / f"ligB_{cur_single_rec.pdb_id}.sdf"
+                        p_sdf.parent.mkdir(parents=True, exist_ok=True)
+                        p_sdf.write_text(extract_single_pose_sdf(cur_single_res.docked_sdf_path, 1), encoding="utf-8")
+                        st.session_state["ppi_b_lig_label"] = cur_single_lig.name if cur_single_lig else "docked_lig_B"
+                        st.session_state["ppi_b_lig_sdf"] = str(p_sdf.resolve())
+                    else:
+                        st.session_state["ppi_b_lig_label"] = None
+                        st.session_state["ppi_b_lig_sdf"] = None
+                    st.success("단백질 B에 반영했습니다.")
+
+            up_pb = st.file_uploader("단백질 B (.pdb / .cif, 필수)", type=["pdb", "cif", "mmcif"], key="ppi_up_b")
+            if up_pb is not None:
+                p_out = WORK_ROOT / "ppi_inputs" / f"protB_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_pb.name)}"
+                p_out.parent.mkdir(parents=True, exist_ok=True)
+                p_out.write_bytes(up_pb.getvalue())
+                st.session_state["ppi_b_label"] = up_pb.name
+                st.session_state["ppi_b_pdb"] = str(p_out.resolve())
+
+            up_lb = st.file_uploader("리간드 B (.sdf, 선택)", type=["sdf", "mol"], key="ppi_up_lb")
+            if up_lb is not None:
+                l_out = WORK_ROOT / "ppi_inputs" / f"ligB_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_lb.name)}"
+                l_out.parent.mkdir(parents=True, exist_ok=True)
+                l_out.write_bytes(up_lb.getvalue())
+                st.session_state["ppi_b_lig_label"] = up_lb.name
+                st.session_state["ppi_b_lig_sdf"] = str(l_out.resolve())
+
+            if st.session_state["ppi_b_lig_sdf"]:
+                if st.button("🗑️ 리간드 B 제거 (Apo로 전환)", key="ppi_clear_lb"):
+                    st.session_state["ppi_b_lig_sdf"] = None
+                    st.session_state["ppi_b_lig_label"] = None
+                    st.rerun()
+
+            if st.session_state["ppi_b_pdb"]:
+                lig_b_txt = f" + `{st.session_state['ppi_b_lig_label']}`" if st.session_state["ppi_b_lig_sdf"] else " (Apo)"
+                st.success(f"✅ 단백질 B: `{st.session_state['ppi_b_label']}`{lig_b_txt}")
+            else:
+                st.info("단백질 B를 업로드하거나 왼쪽 사이드바 **Example → 5T35**를 불러오세요.")
+
+        st.divider()
+        pp1, pp2, pp3 = st.columns([1.8, 1.4, 1.0])
+        ppi_samples = pp1.slider("전역 PPI 샘플 수", min_value=1000, max_value=15000, value=4000, step=1000, key="ppi_samples")
+        ppi_poses_n = pp2.slider("출력 클러스터 수", min_value=3, max_value=15, value=8, key="ppi_poses_n")
+        ppi_seed = pp3.number_input("Seed", min_value=1, max_value=99999, value=42, key="ppi_seed")
+
+        ready_ppi = bool(
+            st.session_state["ppi_a_pdb"] and Path(st.session_state["ppi_a_pdb"]).exists()
+            and st.session_state["ppi_b_pdb"] and Path(st.session_state["ppi_b_pdb"]).exists()
+        )
+        ppi_btn_c, ppi_prog_c = st.columns([1.3, 2.7], vertical_alignment="center")
+        run_ppi_clicked = ppi_btn_c.button(
+            "🚀 자유 PPI 도킹 실행", type="primary", use_container_width=True, disabled=not ready_ppi
+        )
+        ppi_prog_slot = ppi_prog_c.empty()
+
+        if run_ppi_clicked and ready_ppi:
+            render_sidebar_status(docking_running=True)
+            ppi_bar = ppi_prog_slot.progress(0.0, text="자유 PPI 도킹 초기화 중...")
+
+            def _on_ppi_prog(frac: float, msg: str) -> None:
+                ppi_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
+
+            try:
+                ppi_eng = PPIDockingEngine()
+                ppi_res = ppi_eng.dock(
+                    protein_a_pdb=st.session_state["ppi_a_pdb"],
+                    protein_b_pdb=st.session_state["ppi_b_pdb"],
+                    warhead_a_sdf=st.session_state["ppi_a_lig_sdf"],
+                    warhead_b_sdf=st.session_state["ppi_b_lig_sdf"],
+                    output_dir=WORK_ROOT / "ppi_free_runs",
+                    constraint=None,
+                    n_samples=int(ppi_samples),
+                    n_refine=max(35, int(ppi_poses_n) * 4),
+                    n_poses=int(ppi_poses_n),
+                    cluster_rmsd_a=4.5,
+                    seed=int(ppi_seed),
+                    progress_callback=_on_ppi_prog,
+                )
+                st.session_state["ppi_result"] = ppi_res
+                render_sidebar_status(docking_running=False)
+                st.success(f"PPI 도킹 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)")
+            except Exception as exc:
+                render_sidebar_status(docking_running=False)
+                ppi_prog_slot.empty()
+                st.error(f"PPI 도킹 중 오류 발생: {exc}")
+        else:
+            prev_ppi: Optional[PPIDockingResult] = st.session_state["ppi_result"]
+            if prev_ppi is not None:
+                ppi_prog_slot.progress(1.0, text=f"최근 PPI 도킹 완료 ({len(prev_ppi.poses)}개, {prev_ppi.elapsed_seconds:.1f}s)")
+            else:
+                ppi_prog_slot.caption("단백질 A·B를 준비한 뒤 실행 버튼을 누르세요 (리간드는 선택 사항).")
+
+        ppi_res: Optional[PPIDockingResult] = st.session_state["ppi_result"]
+        if ppi_res is not None and ppi_res.poses:
+            st.divider()
+            top_p = ppi_res.poses[0]
+            pm1, pm2, pm3, pm4 = st.columns(4)
+            pm1.metric("Top-1 PPI Score", f"{top_p.metrics.ppi_score:.2f}")
+            pm2.metric("염다리 / 수소결합", f"{top_p.metrics.salt_bridge_count} / {top_p.metrics.hbond_count}")
+            pm3.metric("근사 BSA", f"{top_p.metrics.approx_bsa_a2:.0f} Å²")
+            pm4.metric("클러스터 크기", f"{top_p.cluster_size}")
+
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Rank": p.rank,
+                            "PPI Score": p.metrics.ppi_score,
+                            "염다리": p.metrics.salt_bridge_count,
+                            "수소결합": p.metrics.hbond_count,
+                            "소수성": p.metrics.hydrophobic_contact_count,
+                            "충돌": p.metrics.clash_count,
+                            "근사 BSA (Å²)": p.metrics.approx_bsa_a2,
+                            "클러스터 수": p.cluster_size,
+                        }
+                        for p in ppi_res.poses
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.divider()
+            st.subheader("🔬 3D PPI 인터페이스 분석")
+            sel_p_idx = st.selectbox(
+                "3D로 확인할 PPI 클러스터 선택",
+                options=list(range(len(ppi_res.poses))),
+                format_func=lambda i: (
+                    f"Rank #{ppi_res.poses[i].rank} — PPI {ppi_res.poses[i].metrics.ppi_score:.2f} "
+                    f"(염다리 {ppi_res.poses[i].metrics.salt_bridge_count}, 수소결합 {ppi_res.poses[i].metrics.hbond_count}, "
+                    f"BSA {ppi_res.poses[i].metrics.approx_bsa_a2:.0f} Å²)"
+                ),
+                key="sel_ppi_rank",
+            )
+            sel_p = ppi_res.poses[sel_p_idx]
+            if sel_p.complex_pdb_path:
+                lig_a_path = st.session_state["ppi_a_lig_sdf"]
+                lig_b_path = sel_p.transformed_ligand_b_sdf_path
+                lig_a_txt_sdf = Path(lig_a_path).read_text(encoding="utf-8") if (lig_a_path and Path(lig_a_path).exists()) else None
+                lig_b_txt_sdf = Path(lig_b_path).read_text(encoding="utf-8") if (lig_b_path and Path(lig_b_path).exists()) else None
+
+                lig_a_contacts = (
+                    analyze_ligand_protein_contacts(sel_p.complex_pdb_path, lig_a_path, part_name="Ligand A")
+                    if lig_a_txt_sdf
+                    else []
+                )
+                lig_b_contacts = (
+                    analyze_ligand_protein_contacts(sel_p.complex_pdb_path, lig_b_path, part_name="Ligand B")
+                    if lig_b_txt_sdf
+                    else []
+                )
+
+                st.caption(
+                    "파란색(Chain A): 단백질 A | 보라색(Chain B): 단백질 B | 주황색: 인터페이스 작용기 | "
+                    "분홍 점선: 염다리 | 노란 점선: PPI 수소결합 | 하늘/보라 점선: 리간드–단백질 상호작용"
+                )
+                render_ternary_3dmol_viewer(
+                    complex_pdb_text=Path(sel_p.complex_pdb_path).read_text(encoding="utf-8"),
+                    ligand_a_sdf_text=lig_a_txt_sdf,
+                    ligand_b_sdf_text=lig_b_txt_sdf,
+                    ppi_contacts=sel_p.metrics.contacts,
+                    warhead_a_contacts=lig_a_contacts,
+                    warhead_b_contacts=lig_b_contacts,
+                    label_a_part="리간드 A–단백질",
+                    label_b_part="리간드 B–단백질",
+                    view_storage_key=f"ppi_free_rank{sel_p.rank}_{len(ppi_res.poses)}",
+                    height=540,
+                )
+
+                it1, it2, it3 = st.tabs(
+                    [
+                        f"① 단백질 간 PPI ({len(sel_p.metrics.contacts)})",
+                        f"② 리간드 A ↔ 단백질 ({len(lig_a_contacts)})",
+                        f"③ 리간드 B ↔ 단백질 ({len(lig_b_contacts)})",
+                    ]
+                )
+                with it1:
+                    if sel_p.metrics.contacts:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "단백질 A": f"A:{c.resname_a}{c.resseq_a} ({c.atom_a})",
+                                        "단백질 B": f"B:{c.resname_b}{c.resseq_b} ({c.atom_b})",
+                                        "Distance (Å)": c.distance_a,
+                                        "Interaction": c.interaction_type,
+                                    }
+                                    for c in sel_p.metrics.contacts
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("탐지된 단백질 간 접촉이 없습니다.")
+                with it2:
+                    if lig_a_contacts:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "대상 단백질": f"Chain {c.protein_chain} ({'단백질 A' if c.protein_chain == 'A' else '단백질 B · 교차접촉'})",
+                                        "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
+                                        "Protein Atom": c.protein_atom,
+                                        "Ligand Atom": c.ligand_atom,
+                                        "Distance (Å)": c.distance_a,
+                                        "Interaction": c.interaction_type,
+                                    }
+                                    for c in lig_a_contacts
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("리간드 A가 없거나 4.0 Å 이내 접촉이 없습니다.")
+                with it3:
+                    if lig_b_contacts:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "대상 단백질": f"Chain {c.protein_chain} ({'단백질 A · 교차접촉' if c.protein_chain == 'A' else '단백질 B'})",
+                                        "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
+                                        "Protein Atom": c.protein_atom,
+                                        "Ligand Atom": c.ligand_atom,
+                                        "Distance (Å)": c.distance_a,
+                                        "Interaction": c.interaction_type,
+                                    }
+                                    for c in lig_b_contacts
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("리간드 B가 없거나 4.0 Å 이내 접촉이 없습니다.")
+
+                st.download_button(
+                    f"📥 Rank #{sel_p.rank} PPI 복합체 다운로드 (.pdb)",
+                    data=Path(sel_p.complex_pdb_path).read_bytes(),
+                    file_name=f"ppi_rank{sel_p.rank}_complex.pdb",
+                    mime="chemical/x-pdb",
+                    use_container_width=True,
+                )
+
+    # ------------------------------------------------------------------
+    # TAB 6: PROTAC Ternary Complex Docking (Exit-Vector + Linker Bridging)
+    # ------------------------------------------------------------------
+    with tab6:
+        st.subheader("🧬 PROTAC 삼중복합체 도킹 (출구 제약 + 링커 연결)")
+        st.caption(
+            "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 출구 거리 제약 PPI 도킹을 수행한 뒤, "
+            "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 **단백질 간 / Warhead A·B–단백질 / 링커–단백질** 상호작용을 세분화 분석합니다."
+        )
+
+        # Section 1: Holo Unit A & Holo Unit B Inputs
+        ha_col, hb_col = st.columns(2)
         with ha_col:
             st.markdown("#### 🔵 덩어리 A — POI + Warhead A")
             if cur_single_res is not None and cur_single_rec is not None:
@@ -1974,8 +2307,9 @@ def main() -> None:
             st.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
 
             st.divider()
-            st.subheader("🔬 3D 삼중복합체 포즈 분석")
-            sel_t_idx = st.selectbox(
+            st.subheader("🔬 3D 삼중복합체 포즈 & 세분화 상호작용 분석")
+            sv1, sv2 = st.columns([2.5, 1.3])
+            sel_t_idx = sv1.selectbox(
                 "3D로 확인할 삼중복합체 포즈 선택",
                 options=list(range(len(t_res.poses))),
                 format_func=lambda i: (
@@ -1984,25 +2318,47 @@ def main() -> None:
                     f"링커 ΔE {t_res.poses[i].linker_strain_kcal_mol:.1f} kcal/mol)"
                 ),
             )
+            t_cutoff = sv2.slider("리간드·링커 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2, key="protac_cutoff")
             sel_t = t_res.poses[sel_t_idx]
-            st.caption(
-                "파란색(Chain A): POI | 보라색(Chain B): E3 Ligase | 하늘색: 연결된 PROTAC | "
-                "주황색: POI–E3 인터페이스 작용기 | 분홍 점선: 염다리 | 노란 점선: 수소결합 후보"
-            )
+
             if sel_t.complex_pdb_path and sel_t.protac_sdf_path:
+                breakdown = analyze_protac_interactions(
+                    complex_pdb_path=sel_t.complex_pdb_path,
+                    protac_sdf_path=sel_t.protac_sdf_path,
+                    warhead_a_sdf=t_res.warhead_a_sdf,
+                    warhead_b_sdf=t_res.warhead_b_sdf,
+                    ppi_contacts=sel_t.ppi_metrics.contacts,
+                    cutoff_a=float(t_cutoff),
+                )
+
+                st.caption(
+                    "파랑(Chain A): POI | 보라(Chain B): E3 | 하늘: PROTAC | 주황: 작용기 | "
+                    "분홍/노랑 점선: 단백질 간(PPI) | 하늘 점선: Warhead A–단백질 | 보라 점선: Warhead B–단백질 | 연두 점선: 링커–단백질"
+                )
                 render_ternary_3dmol_viewer(
                     complex_pdb_text=Path(sel_t.complex_pdb_path).read_text(encoding="utf-8"),
                     protac_sdf_text=Path(sel_t.protac_sdf_path).read_text(encoding="utf-8"),
-                    ppi_contacts=sel_t.ppi_metrics.contacts,
+                    ppi_contacts=breakdown.ppi_contacts,
+                    warhead_a_contacts=breakdown.warhead_a_contacts,
+                    warhead_b_contacts=breakdown.warhead_b_contacts,
+                    linker_contacts=breakdown.linker_contacts,
+                    label_a_part="Warhead A–단백질",
+                    label_b_part="Warhead B–단백질",
                     view_storage_key=f"ternary_rank{sel_t.rank}_{len(t_res.poses)}",
                     height=560,
                 )
 
-                if sel_t.ppi_metrics.contacts:
-                    with st.expander(
-                        f"🔗 POI–E3 de novo PPI 인터페이스 상호작용 ({len(sel_t.ppi_metrics.contacts)}쌍)",
-                        expanded=True,
-                    ):
+                # 4-way granular interaction tables
+                sub1, sub2, sub3, sub4 = st.tabs(
+                    [
+                        f"① 단백질 간 PPI ({len(breakdown.ppi_contacts)})",
+                        f"② Warhead A ↔ 단백질 ({len(breakdown.warhead_a_contacts)})",
+                        f"③ Warhead B ↔ 단백질 ({len(breakdown.warhead_b_contacts)})",
+                        f"④ 링커 ↔ 단백질 ({len(breakdown.linker_contacts)})",
+                    ]
+                )
+                with sub1:
+                    if breakdown.ppi_contacts:
                         st.dataframe(
                             pd.DataFrame(
                                 [
@@ -2012,12 +2368,47 @@ def main() -> None:
                                         "Distance (Å)": c.distance_a,
                                         "Interaction": c.interaction_type,
                                     }
-                                    for c in sel_t.ppi_metrics.contacts[:25]
+                                    for c in breakdown.ppi_contacts
                                 ]
                             ),
                             use_container_width=True,
                             hide_index=True,
                         )
+                    else:
+                        st.info("탐지된 단백질 간 접촉이 없습니다.")
+
+                def _render_part_table(part_contacts, primary_chain: str) -> None:
+                    if not part_contacts:
+                        st.info(f"{t_cutoff:.1f} Å 이내 상호작용이 없습니다.")
+                        return
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "대상 단백질": (
+                                        f"Chain {c.protein_chain} ({'POI' if c.protein_chain == 'A' else 'E3'}"
+                                        + (" · 교차접촉" if (primary_chain and c.protein_chain != primary_chain) else "")
+                                        + ")"
+                                    ),
+                                    "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
+                                    "Protein Atom": c.protein_atom,
+                                    "PROTAC Atom": c.ligand_atom,
+                                    "Distance (Å)": c.distance_a,
+                                    "Interaction": c.interaction_type,
+                                }
+                                for c in part_contacts
+                            ]
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                with sub2:
+                    _render_part_table(breakdown.warhead_a_contacts, primary_chain="A")
+                with sub3:
+                    _render_part_table(breakdown.warhead_b_contacts, primary_chain="B")
+                with sub4:
+                    _render_part_table(breakdown.linker_contacts, primary_chain="")
 
                 tdl1, tdl2, tdl3 = st.columns(3)
                 tdl1.download_button(
@@ -2046,14 +2437,14 @@ def main() -> None:
                 )
 
     # ------------------------------------------------------------------
-    # TAB 6: MD & Roadmap
+    # TAB 7: MD & Roadmap
     # ------------------------------------------------------------------
-    with tab6:
+    with tab7:
         st.subheader("OpenMM MD 확장 가이드 & 로드맵")
         st.markdown(
             """
 - **저분자 & PROTAC 삼중복합체 OpenMM MD 연동 (`src/dockstudio/md/export.py`)**:
-  - 3번(단일 도킹), 4번(배치 스크리닝), 5번(PROTAC 삼중복합체) 탭에서 내려받은 `.zip` 번들에는
+  - 3번(단일 도킹), 4번(배치 스크리닝), 6번(PROTAC 삼중복합체) 탭에서 내려받은 `.zip` 번들에는
     **전처리된 단백질 복합체(`receptor_prepared.pdb`) + 결합 차수·전하가 보존된 리간드/PROTAC(`ligand_pose.sdf`) + `run_openmm_md.py`**가 모두 들어 있습니다.
   - GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에서 압축을 풀고 `python run_openmm_md.py`를 실행하면 AMBER ff14SB + OpenFF Sage + TIP3P 용매화로 바로 MD 시뮬레이션을 시작할 수 있습니다.
 - **다음 확장 예정 (Phase 4)**:

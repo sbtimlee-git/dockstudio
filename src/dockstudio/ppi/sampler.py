@@ -157,10 +157,11 @@ class PPIDockingEngine:
                 if scored is not None:
                     raw_hits.append((scored[0], R, t))
         else:
-            # Unconstrained surface-contact PPI sampling
+            # Unconstrained surface-contact PPI sampling (supports Apo-Apo, Holo-Apo Molecular Glue, and Holo-Holo)
             c_a = prot_a.center
             c_b = prot_b.center
-            base_sep = prot_a.radius_of_gyration + prot_b.radius_of_gyration
+            rel_a = prot_a.coords - c_a
+            rel_b = prot_b.coords - c_b
 
             for k in range(n_samples):
                 if progress_callback and k % 250 == 0:
@@ -169,8 +170,12 @@ class PPIDockingEngine:
 
                 u_dir = _unit(rng.normal(size=3))
                 R = Rotation.random(random_state=rng).as_matrix()
-                # Slide Protein B radially to bring surfaces into contact
-                sep = float(rng.uniform(0.75 * base_sep, 1.35 * base_sep))
+
+                # Compute exact surface extent along u_dir so Protein B lands right in surface contact
+                proj_a = float(np.max(rel_a @ u_dir))
+                rot_rel_b = rel_b @ R.T
+                proj_b = float(np.max(rot_rel_b @ (-u_dir)))
+                sep = proj_a + proj_b + float(rng.uniform(-4.5, 2.0))
                 t = (c_a + sep * u_dir) - R @ c_b
                 scored = fast_score_ppi_pose(prot_a, prot_b, R, t, constraint=None, max_severe_clashes=6)
                 if scored is not None:
@@ -261,6 +266,12 @@ class PPIDockingEngine:
             if not merged:
                 clusters.append((score, R, t, ca_t, 1))
 
+        lig_b_mol = None
+        if warhead_b_sdf and Path(warhead_b_sdf).exists():
+            from rdkit import Chem
+            suppl_b = Chem.SDMolSupplier(str(warhead_b_sdf), removeHs=False)
+            lig_b_mol = next((m for m in suppl_b if m is not None), None)
+
         poses: List[PPIDockingPose] = []
         for rank_i, (score, R, t, _, c_sz) in enumerate(clusters[:n_poses], start=1):
             metrics = evaluate_ppi_interface(prot_a, prot_b, R, t, constraint=constraint)
@@ -273,6 +284,22 @@ class PPIDockingEngine:
                 chain_a_id="A",
                 chain_b_id="B",
             )
+            lig_b_out_str: Optional[str] = None
+            if lig_b_mol is not None:
+                from rdkit import Chem
+                from rdkit.Geometry import Point3D
+                mb = Chem.Mol(lig_b_mol)
+                conf_b = mb.GetConformer()
+                for ai in range(mb.GetNumAtoms()):
+                    pos = conf_b.GetAtomPosition(ai)
+                    pt = R @ np.array([pos.x, pos.y, pos.z], dtype=float) + t
+                    conf_b.SetAtomPosition(ai, Point3D(float(pt[0]), float(pt[1]), float(pt[2])))
+                lig_b_path = out_dir / f"ppi_complex_rank{rank_i}_ligB.sdf"
+                wb_writer = Chem.SDWriter(str(lig_b_path))
+                wb_writer.write(mb)
+                wb_writer.close()
+                lig_b_out_str = str(lig_b_path.resolve())
+
             quat = Rotation.from_matrix(R).as_quat()  # (x, y, z, w)
             l_rmsd = compute_mobile_ca_rmsd(prot_b, R, t, ref_b_ca) if ref_b_ca is not None else None
             poses.append(
@@ -291,6 +318,7 @@ class PPIDockingEngine:
                     ),
                     metrics=metrics,
                     complex_pdb_path=str(complex_path.resolve()),
+                    transformed_ligand_b_sdf_path=lig_b_out_str,
                     l_rmsd_a=l_rmsd,
                     cluster_size=c_sz,
                 )

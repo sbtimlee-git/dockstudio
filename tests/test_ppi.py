@@ -80,3 +80,42 @@ def test_ppi_scorer_and_constrained_sampler(tmp_path: Path) -> None:
     assert top.complex_pdb_path and Path(top.complex_pdb_path).exists()
     assert top.metrics.exit_distance_a is not None
     assert 4.0 <= top.metrics.exit_distance_a <= 12.0
+
+
+def test_unconstrained_ppi_and_ligand_b_export(tmp_path: Path) -> None:
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+    from rdkit.Geometry import Point3D
+
+    pdb_a = _write_mini_helix(tmp_path / "protA.pdb", "A", (0.0, 0.0, 0.0))
+    pdb_b = _write_mini_helix(tmp_path / "protB.pdb", "B", (15.0, 0.0, 0.0))
+
+    lig_b = Chem.AddHs(Chem.MolFromSmiles("c1ccccc1"))
+    AllChem.EmbedMolecule(lig_b, AllChem.ETKDGv3())
+    conf = lig_b.GetConformer()
+    for i in range(lig_b.GetNumAtoms()):
+        p = conf.GetAtomPosition(i)
+        conf.SetAtomPosition(i, Point3D(p.x + 15.0, p.y, p.z + 6.0))
+    lig_b_sdf = tmp_path / "ligB.sdf"
+    w = Chem.SDWriter(str(lig_b_sdf))
+    w.write(lig_b)
+    w.close()
+
+    engine = PPIDockingEngine()
+    res = engine.dock(
+        protein_a_pdb=pdb_a,
+        protein_b_pdb=pdb_b,
+        output_dir=tmp_path / "out_free",
+        warhead_b_sdf=lig_b_sdf,
+        constraint=None,
+        n_samples=250,
+        n_refine=5,
+        n_poses=2,
+        seed=11,
+    )
+    assert res.constrained is False
+    assert len(res.poses) >= 1
+    top = res.poses[0]
+    assert top.complex_pdb_path and Path(top.complex_pdb_path).exists()
+    assert top.transformed_ligand_b_sdf_path and Path(top.transformed_ligand_b_sdf_path).exists()
+
