@@ -20,16 +20,22 @@ from dockstudio.docking import (
     BatchCandidateInput,
     BatchDockingSummary,
     VinaDockingEngine,
+    dock_ensemble,
+    dock_multi_microstate,
+    dock_multi_pocket,
     parse_csv_candidates,
     parse_sdf_candidates,
     parse_smiles_text,
+    prepare_nmr_ensemble,
     run_batch_docking,
 )
 from dockstudio.ligand import (
     compute_ligand_properties,
+    enumerate_ph_microstates,
     mol_to_png_data_uri,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
+    recommended_exhaustiveness,
 )
 from dockstudio.md import build_md_export_bundle, extract_single_pose_sdf
 from dockstudio.md.export import OPENMM_MD_TEMPLATE
@@ -37,6 +43,8 @@ from dockstudio.pdb import (
     DetectedPocket,
     detect_binding_pockets,
     inspect_pdb_ligands,
+    inspect_structure_metadata,
+    list_pocket_flexible_candidates,
     prepare_receptor,
     search_pdb,
 )
@@ -927,6 +935,15 @@ def render_home_page() -> None:
     st.subheader("업데이트 내역")
     changelog_rows = [
         {
+            "단계": "Phase 4",
+            "주요 업데이트": "체인·금속이온·NMR 모델 전처리, Druggability 포켓, 유연 측쇄(--flex) & Ensemble 도킹",
+            "상세 내용": (
+                "수용체 체인 선택(다량체 오탐 방지), 촉매 금속 이온(Zn/Mg/Fe)·보조인자·포켓 보존 물분자 유지, "
+                "SAS 3.1 Å Druggability 포켓 스코어러 + Top-K Apo 다중 포켓 도킹, AutoDock Vina 네이티브 유연 측쇄(--flex) 및 이동 측쇄 3D 복원, "
+                "NMR 다중 모델 / MD·Boltz-2 스냅샷 Ensemble 도킹, Dimorphite-DL pH 7.4 미소상태 선택 및 고회전결합 복잡도 가드 추가."
+            ),
+        },
+        {
             "단계": "Phase 3.5",
             "주요 업데이트": "PPI(Glue/일반) · PROTAC 탭 분리 & 4분류 상호작용 분석",
             "상세 내용": (
@@ -1276,7 +1293,8 @@ def main() -> None:
                 st.session_state["selected_pdb_id"] = "1HSG"
                 st.rerun()
 
-        c1, c2, c3, c4 = st.columns([2, 1.5, 1.5, 1.5])
+        cur_rec_prev: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
+        c1, c2, c3, c4 = st.columns([1.8, 1.1, 1.4, 1.7])
         if using_local_file:
             c1.text_input("로컬 구조 파일", value=st.session_state["selected_pdb_id"], disabled=True)
             pdb_id_input = st.session_state["selected_pdb_id"]
@@ -1287,7 +1305,41 @@ def main() -> None:
             "공결정 리간드 ID (선택)",
             value="MK1" if (not using_local_file and pdb_id_input.upper() == "1HSG") else "",
         )
-        keep_waters = c4.checkbox("결정수(HOH) 보존", value=False)
+        chain_hint_default = (
+            ", ".join(cur_rec_prev.selected_chains)
+            if (cur_rec_prev and cur_rec_prev.pdb_id == pdb_id_input.strip().upper() and cur_rec_prev.selected_chains != cur_rec_prev.available_chains)
+            else ""
+        )
+        chains_text = c4.text_input(
+            "유지할 체인 (비우면 전체, 예: A)",
+            value=chain_hint_default,
+            help="동종 다량체(예: 4량체 1SWB)나 비대칭 단위에 복수 체인이 있을 때 'A'만 지정하면 가짜 빈공간 오탐을 방지합니다.",
+        )
+
+        opt1, opt2, opt3, opt4 = st.columns([1.4, 1.4, 1.6, 1.4])
+        keep_metals = opt1.checkbox(
+            "촉매 금속 이온 유지 (Zn/Mg/Fe)",
+            value=True,
+            help="Carbonic Anhydrase II(Zn²⁺), 키나아제(Mg²⁺) 등 금속효소의 활성 부위 금속 이온을 보존합니다.",
+        )
+        keep_waters = opt2.checkbox(
+            "포켓 보존 물분자(HOH) 유지",
+            value=False,
+            help="공결정 리간드 주변 5.5 Å 이내의 보존 결정수(BRD4/HSP90 등)를 함께 유지합니다.",
+        )
+        keep_cofactors_txt = opt3.text_input(
+            "추가 보조인자 유지 (선택, 예: HEM,NAD)",
+            value="",
+        )
+        max_model_n = cur_rec_prev.num_models if (cur_rec_prev and cur_rec_prev.pdb_id == pdb_id_input.strip().upper()) else 50
+        model_index = opt4.number_input(
+            f"NMR 모델 번호 (1~{max_model_n})",
+            min_value=1,
+            max_value=max(1, int(max_model_n)),
+            value=int(cur_rec_prev.selected_model) if (cur_rec_prev and cur_rec_prev.pdb_id == pdb_id_input.strip().upper()) else 1,
+            step=1,
+            help="다중 모델 NMR 구조(예: 1Z1M 24모델)에서 특정 컨포메이션을 선택해 전처리할 수 있습니다.",
+        )
 
         prep_btn_label = "⚙️ 업로드 단백질 전처리 실행" if using_local_file else "⚙️ 단백질 다운로드 & 전처리 실행"
         if st.button(prep_btn_label, type="primary"):
@@ -1303,13 +1355,20 @@ def main() -> None:
                 target_work_dir = WORK_ROOT / clean_id
                 display_label = clean_id
 
+            sel_chains_list = [c.strip().upper() for c in re.split(r"[,\s]+", chains_text) if c.strip()] or None
+            keep_cof_set = {r.strip().upper() for r in re.split(r"[,\s]+", keep_cofactors_txt) if r.strip()} or None
+
             with st.spinner(f"`{display_label}` OpenMM pH {ph_val:.1f} 양성자화 중..."):
                 rec = prepare_receptor(
                     pdb_id_or_path=target_input,
                     work_dir=target_work_dir,
                     ph=float(ph_val),
                     ligand_resname=lig_res_hint.strip().upper() or None,
-                    keep_waters=keep_waters,
+                    chains=sel_chains_list,
+                    model_index=int(model_index),
+                    keep_metals=bool(keep_metals),
+                    keep_waters=bool(keep_waters),
+                    keep_resnames=keep_cof_set,
                 )
                 st.session_state["selected_pdb_id"] = display_label
                 st.session_state["prepared_receptor"] = rec
@@ -1322,10 +1381,22 @@ def main() -> None:
 
         rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         if rec is not None:
-            m1, m2, m3 = st.columns(3)
-            m1.metric("백엔드", rec.backend)
-            m2.metric("추가된 총 수소", rec.total_hydrogens)
-            m3.metric("극성 수소결합 공여체 (HD)", rec.polar_hd_donors)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("유지 체인 / 모델", f"{','.join(rec.selected_chains)} (M#{rec.selected_model}/{rec.num_models})")
+            m2.metric("총 수소 / 극성 HD", f"{rec.total_hydrogens} / {rec.polar_hd_donors}")
+            m3.metric("유지 금속·보조인자", ", ".join(rec.kept_metals_cofactors) if rec.kept_metals_cofactors else "없음")
+            m4.metric("백엔드", "OpenMM AMBER14" if "openmm" in rec.backend else rec.backend)
+
+            if len(rec.available_chains) > 1 and len(rec.selected_chains) > 1:
+                st.info(
+                    f"💡 이 구조에는 복수 체인(`{', '.join(rec.available_chains)}`)이 포함되어 있습니다. "
+                    "Apo 포켓 자동 탐지 시 단량체 체인(예: `A`)만 선택해 전처리하면 다량체 사이 가짜 빈공간 오탐을 줄일 수 있습니다."
+                )
+            if rec.num_models > 1:
+                st.info(
+                    f"🧬 NMR 다중 모델 구조({rec.num_models}개 모델)가 감지되었습니다! "
+                    "3번 탭의 **Ensemble 도킹**으로 여러 모델을 한 번에 비교 탐색할 수 있습니다."
+                )
 
             if rec.detected_ligands:
                 st.markdown("**감지된 공결정 리간드:**")
@@ -1352,7 +1423,7 @@ def main() -> None:
             apply_ph = lm_c2.checkbox(
                 f"pH {rec.ph:.1f} 자동 이온화 (Dimorphite-DL)",
                 value=True,
-                help="카복실산(-COO⁻), 지방족 아민(-NH₃⁺) 등 생리적 pH 전하 상태를 자동 반영합니다.",
+                help="카복실산(-COO⁻), 지방족 아민(-NH₃⁺) 등 생리적 pH 전하 상태를 자동 생성하고 미소상태를 선택할 수 있습니다.",
             )
             default_smiles = (
                 rec.selected_ligand.smiles
@@ -1369,6 +1440,24 @@ def main() -> None:
                 lc1, lc2 = st.columns([3, 1.5])
                 smiles_in = lc1.text_input("리간드 SMILES", value=default_smiles)
                 lig_name_in = lc2.text_input("리간드 이름", value=default_lig_name)
+
+                chosen_micro_smi: Optional[str] = None
+                if apply_ph and smiles_in.strip():
+                    try:
+                        ms_list = enumerate_ph_microstates(smiles_in.strip(), ph=rec.ph, max_states=6)
+                        if len(ms_list) > 1:
+                            ms_idx = st.selectbox(
+                                f"pH {rec.ph:.1f} 이온화 미소상태 선택 ({len(ms_list)}개 후보)",
+                                options=list(range(len(ms_list))),
+                                format_func=lambda i: (
+                                    f"#{i + 1} (q={int(ms_list[i]['net_charge']):+d}"
+                                    f"{', 기본 권장' if ms_list[i]['is_default'] else ''}) — {str(ms_list[i]['smiles'])[:70]}"
+                                ),
+                            )
+                            chosen_micro_smi = str(ms_list[ms_idx]["smiles"])
+                    except Exception:
+                        pass
+
                 if st.button("🧪 3D Conformer 생성 & PDBQT 준비"):
                     with st.spinner("pH 이온화 + RDKit ETKDGv3 + MMFF94s + Meeko 변환 중..."):
                         lig = prepare_ligand_from_smiles(
@@ -1377,10 +1466,12 @@ def main() -> None:
                             output_dir=WORK_ROOT / rec.pdb_id,
                             ph=rec.ph,
                             apply_ph_protonation=apply_ph,
+                            selected_microstate_smiles=chosen_micro_smi,
                         )
                         st.session_state["prepared_ligand"] = lig
                     st.success(
-                        f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, Net Charge: {lig.net_charge:+d})"
+                        f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, "
+                        f"회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})"
                     )
             else:
                 uploaded = st.file_uploader("SDF 파일 업로드", type=["sdf", "mol"])
@@ -1396,18 +1487,22 @@ def main() -> None:
                             apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
-                    st.success(f"리간드 `{lig.name}` 준비 완료 (Net Charge: {lig.net_charge:+d})")
+                    st.success(f"리간드 `{lig.name}` 준비 완료 (회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})")
 
             cur_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
             if cur_lig is not None:
                 props = compute_ligand_properties(cur_lig.smiles)
                 if props is not None:
-                    pm1, pm2, pm3, pm4, pm5 = st.columns(5)
+                    pm1, pm2, pm3, pm4, pm5, pm6 = st.columns(6)
                     pm1.metric("순전하 (pH)", f"{props.net_charge:+d}")
-                    pm2.metric("MW", f"{props.mw:.1f}")
-                    pm3.metric("cLogP", f"{props.clogp:.2f}")
-                    pm4.metric("TPSA", f"{props.tpsa:.1f} Å²")
-                    pm5.metric("Lipinski Ro5", "✅ Pass" if props.lipinski_pass else f"⚠️ 위반 {props.lipinski_violations}")
+                    pm2.metric("회전 결합", f"{cur_lig.num_rotatable_bonds}")
+                    pm3.metric("MW", f"{props.mw:.1f}")
+                    pm4.metric("cLogP", f"{props.clogp:.2f}")
+                    pm5.metric("TPSA", f"{props.tpsa:.1f} Å²")
+                    pm6.metric("Lipinski Ro5", "✅ Pass" if props.lipinski_pass else f"⚠️ 위반 {props.lipinski_violations}")
+                _, comp_warn = recommended_exhaustiveness(cur_lig.num_rotatable_bonds)
+                if comp_warn:
+                    st.warning(f"⚠️ {comp_warn}")
                 if cur_lig.ph_protonated and cur_lig.input_smiles and cur_lig.smiles != cur_lig.input_smiles:
                     st.caption(f"이온화 반영 SMILES (pH {cur_lig.ph:.1f}): `{cur_lig.smiles}`")
 
@@ -1415,8 +1510,8 @@ def main() -> None:
             st.subheader("결합 부위(Docking Box) 설정 & Apo 포켓 자동 탐지")
 
             pk_c1, pk_c2 = st.columns([1.8, 3.2], vertical_alignment="center")
-            if pk_c1.button("🔎 결합 포켓 자동 탐지 (Apo 지원)", use_container_width=True):
-                with st.spinner("단백질 기하학적 공동(LIGSITE PSP) 탐색 중..."):
+            if pk_c1.button("🔎 결합 포켓 자동 탐지 (Druggability)", use_container_width=True):
+                with st.spinner("SAS 3.1 Å LIGSITE PSP + 소수성·방향족 Druggability 포켓 탐색 중..."):
                     detected_pockets = detect_binding_pockets(rec.receptor_pdb_path, top_n=5)
                     st.session_state["detected_pockets"] = detected_pockets
                 if detected_pockets:
@@ -1424,7 +1519,7 @@ def main() -> None:
                 else:
                     st.warning("뚜렷한 매몰 포켓을 찾지 못했습니다. 좌표를 직접 지정해 주세요.")
             pk_c2.caption(
-                "공결정 리간드가 없는 Apo 단백질(AlphaFold 예측 구조 등)에서도 결합 가능성이 높은 포켓을 자동 탐색합니다."
+                "소수성·방향족·극성 앵커·금속이온을 함께 반영하는 Druggability 스코어로 얕은 Apo 포켓도 우선 탐지합니다."
             )
 
             pockets: List[DetectedPocket] = st.session_state["detected_pockets"]
@@ -1434,10 +1529,11 @@ def main() -> None:
                         [
                             {
                                 "Pocket": f"#{p.rank}",
-                                "Center (X, Y, Z)": f"({p.center[0]:.2f}, {p.center[1]:.2f}, {p.center[2]:.2f})",
+                                "Druggability (0–1)": p.druggability_score,
+                                "Score": p.score,
                                 "부피 (Å³)": p.volume_a3,
                                 "매몰도 (/7)": p.buriedness,
-                                "Score": p.score,
+                                "Center (X, Y, Z)": f"({p.center[0]:.2f}, {p.center[1]:.2f}, {p.center[2]:.2f})",
                                 "주요 포켓 잔기": ", ".join(p.lining_residues[:8]),
                             }
                             for p in pockets
@@ -1451,8 +1547,8 @@ def main() -> None:
                     "Docking Box에 적용할 탐지 포켓 선택",
                     options=list(range(len(pockets))),
                     format_func=lambda i: (
-                        f"Pocket #{pockets[i].rank} — Score {pockets[i].score:.0f}, "
-                        f"부피 {pockets[i].volume_a3:.0f} Å³ ({', '.join(pockets[i].lining_residues[:4])})"
+                        f"Pocket #{pockets[i].rank} — Druggability {pockets[i].druggability_score:.2f}, "
+                        f"Score {pockets[i].score:.0f}, 부피 {pockets[i].volume_a3:.0f} Å³ ({', '.join(pockets[i].lining_residues[:4])})"
                     ),
                 )
                 if ap2.button("✅ 선택한 포켓을 Docking Box에 적용", type="primary", use_container_width=True):
@@ -1503,10 +1599,88 @@ def main() -> None:
             if lig is None and rec.selected_ligand and rec.selected_ligand.smiles:
                 st.info("리간드가 아직 준비되지 않았습니다. 실행 버튼을 누르면 공결정 리간드 SMILES로 자동 준비 후 도킹합니다.")
 
+            rec_exh = 8
+            if lig is not None:
+                rec_exh, comp_warn = recommended_exhaustiveness(lig.num_rotatable_bonds)
+                if comp_warn:
+                    st.warning(f"⚠️ {comp_warn}")
+
             dc1, dc2, dc3 = st.columns(3)
-            exhaustiveness = dc1.slider("Exhaustiveness (정밀도 vs 속도)", min_value=2, max_value=32, value=8, step=2)
+            exhaustiveness = dc1.slider("Exhaustiveness (정밀도 vs 속도)", min_value=2, max_value=32, value=int(rec_exh), step=2)
             n_poses = dc2.slider("출력 포즈 개수", min_value=1, max_value=20, value=9)
             seed = dc3.number_input("Random Seed", min_value=1, max_value=99999, value=42)
+
+            active_box: DockingBox = st.session_state.get("docking_box") or rec.suggested_box
+
+            # P1: Flexible Side-Chain Docking (--flex)
+            selected_flex_residues: List[str] = []
+            with st.expander("🤸 유연 측쇄 도킹 (Flexible Side-Chains, Cryptic/유도적합 대응)", expanded=False):
+                st.caption(
+                    "AutoDock Vina 네이티브 `--flex` 모드로 포켓 주변 핵심 잔기 1~6개의 측쇄를 회전 허용합니다 "
+                    "(예: IL-2 Cryptic 포켓 `A:ARG38, A:MET39, A:PHE42, A:TYR45`)."
+                )
+                flex_cands = list_pocket_flexible_candidates(
+                    rec.receptor_pdb_path, center=active_box.center, radius_a=7.5, max_residues=14
+                )
+                cand_labels = [str(c["label"]) for c in flex_cands]
+                chosen_flex = st.multiselect(
+                    "포켓 주변 유연 측쇄 선택 (최대 6개 권장)",
+                    options=cand_labels,
+                    default=[],
+                    help="거리가 가깝고 부피가 큰 측쇄(PHE/TYR/TRP/ARG/MET/LYS 등) 순으로 자동 정렬됩니다.",
+                )
+                manual_flex_txt = st.text_input(
+                    "직접 잔기 지정 (선택, 쉼표 구분 예: A:PHE42, A:ARG38)",
+                    value="",
+                )
+                manual_list = [s.strip() for s in re.split(r"[,\s]+", manual_flex_txt) if s.strip()]
+                selected_flex_residues = list(dict.fromkeys(chosen_flex + manual_list))
+                if selected_flex_residues:
+                    st.info(f"유연 측쇄 활성화 ({len(selected_flex_residues)}개): `{', '.join(selected_flex_residues)}`")
+
+            # P1 + P2: Advanced Docking Modes (Multi-Pocket Apo, NMR/MD Ensemble, Multi-Microstate)
+            with st.expander("🧭 고급 탐색 모드 (Apo 다중 포켓 · NMR/MD Ensemble · 다중 pH 미소상태)", expanded=False):
+                adv_t1, adv_t2, adv_t3 = st.tabs(["🔎 Apo 다중 포켓 탐색", "🧬 Ensemble 도킹 (NMR / MD·Boltz-2)", "⚗️ 다중 pH 미소상태"])
+
+                with adv_t1:
+                    st.caption("Apo 단백질에서 Druggability 상위 포켓(Top-K)에 자동 도킹해 최저 ΔG 포켓을 자동 선별합니다.")
+                    mp_k = st.slider("탐색할 상위 포켓 수 (Top-K)", min_value=2, max_value=5, value=3, key="mp_top_k")
+                    run_mp_clicked = st.button("🔎 Top-K Apo 다중 포켓 자동 도킹 실행", use_container_width=True)
+
+                with adv_t2:
+                    st.caption(
+                        "NMR 다중 모델(예: 1Z1M 24모델) 또는 직접 업로드한 MD/Boltz-2/AlphaFold3 스냅샷 여러 개에 "
+                        "동일 리간드를 일괄 도킹해 최적 컨포메이션을 선별합니다."
+                    )
+                    ens_mode = st.radio(
+                        "Ensemble 입력 소스",
+                        options=["현재 구조의 NMR 다중 모델 자동 추출", "다중 PDB/mmCIF 스냅샷 직접 업로드"],
+                        horizontal=True,
+                        key="ens_mode",
+                    )
+                    ens_max_models = st.slider("탐색 모델 수", min_value=2, max_value=12, value=min(6, max(2, rec.num_models)), key="ens_max_m")
+                    ens_uploads = (
+                        st.file_uploader(
+                            "스냅샷 구조 업로드 (.pdb / .cif 복수 선택)",
+                            type=["pdb", "cif", "mmcif"],
+                            accept_multiple_files=True,
+                            key="ens_files",
+                        )
+                        if ens_mode.startswith("다중")
+                        else None
+                    )
+                    ens_box_mode = st.radio(
+                        "각 컨포메이션의 도킹 박스 기준",
+                        options=["현재 지정된 Docking Box 유지", "각 모델마다 Apo 1순위 포켓 자동 탐지"],
+                        horizontal=True,
+                        key="ens_box_mode",
+                    )
+                    run_ens_clicked = st.button("🧬 Ensemble 도킹 실행", use_container_width=True)
+
+                with adv_t3:
+                    st.caption("Dimorphite-DL이 생성한 상위 pH 7.4 이온화 상태들을 모두 도킹해 최저 ΔG 상태를 자동 선별합니다.")
+                    ms_max = st.slider("테스트할 최대 미소상태 수", min_value=2, max_value=6, value=4, key="ms_max_n")
+                    run_ms_clicked = st.button("⚗️ 다중 pH 미소상태 자동 도킹 실행", use_container_width=True)
 
             # Side-by-side Run Button + Real-Time Progress Bar
             btn_col, prog_col = st.columns([1.2, 2.8], vertical_alignment="center")
@@ -1515,41 +1689,161 @@ def main() -> None:
             )
             progress_slot = prog_col.empty()
 
+            def _ensure_ligand(on_prog) -> PreparedLigand:
+                cur_l = st.session_state["prepared_ligand"]
+                if cur_l is not None:
+                    return cur_l
+                if rec.selected_ligand and rec.selected_ligand.smiles:
+                    on_prog(0.02, "공결정 리간드 3D Conformer 생성 중...")
+                    built = prepare_ligand_from_smiles(
+                        smiles=rec.selected_ligand.smiles,
+                        name=f"{rec.selected_ligand.resname}_redock",
+                        output_dir=WORK_ROOT / rec.pdb_id,
+                        ph=rec.ph,
+                    )
+                    st.session_state["prepared_ligand"] = built
+                    return built
+                progress_slot.empty()
+                st.error("리간드를 먼저 준비해 주세요.")
+                st.stop()
+
             if run_clicked:
                 progress_bar = progress_slot.progress(0.0, text="도킹 초기화 중...")
 
                 def _on_progress(frac: float, message: str) -> None:
                     progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
 
-                if lig is None:
-                    if rec.selected_ligand and rec.selected_ligand.smiles:
-                        _on_progress(0.02, "공결정 리간드 3D Conformer 생성 중...")
-                        lig = prepare_ligand_from_smiles(
-                            smiles=rec.selected_ligand.smiles,
-                            name=f"{rec.selected_ligand.resname}_redock",
-                            output_dir=WORK_ROOT / rec.pdb_id,
-                        )
-                        st.session_state["prepared_ligand"] = lig
-                    else:
-                        progress_slot.empty()
-                        st.error("리간드를 먼저 준비해 주세요.")
-                        st.stop()
-
-                box: DockingBox = st.session_state.get("docking_box", rec.suggested_box)
+                lig = _ensure_ligand(_on_progress)
                 engine = VinaDockingEngine()
                 result = engine.dock(
                     receptor=rec,
                     ligand=lig,
-                    box=box,
+                    box=active_box,
                     output_dir=WORK_ROOT / rec.pdb_id / "docking",
                     exhaustiveness=int(exhaustiveness),
                     n_poses=int(n_poses),
                     seed=int(seed),
                     reference_sdf=rec.reference_ligand_sdf_path,
+                    flex_residues=selected_flex_residues or None,
                     progress_callback=_on_progress,
                 )
                 st.session_state["docking_result"] = result
                 st.success(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
+
+            elif run_mp_clicked:
+                progress_bar = progress_slot.progress(0.0, text="Apo 다중 포켓 탐색 초기화 중...")
+
+                def _on_mp_prog(frac: float, message: str) -> None:
+                    progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
+
+                lig = _ensure_ligand(_on_mp_prog)
+                cur_pockets: List[DetectedPocket] = st.session_state["detected_pockets"]
+                if not cur_pockets:
+                    _on_mp_prog(0.05, "Druggability Apo 포켓 탐지 중...")
+                    cur_pockets = detect_binding_pockets(rec.receptor_pdb_path, top_n=max(5, int(mp_k)))
+                    st.session_state["detected_pockets"] = cur_pockets
+                if not cur_pockets:
+                    st.error("탐지된 Apo 포켓이 없습니다.")
+                else:
+                    result = dock_multi_pocket(
+                        receptor=rec,
+                        ligand=lig,
+                        pockets=cur_pockets,
+                        output_dir=WORK_ROOT / rec.pdb_id / "docking_multipocket",
+                        top_k=int(mp_k),
+                        exhaustiveness=int(exhaustiveness),
+                        n_poses=int(n_poses),
+                        seed=int(seed),
+                        flex_residues=selected_flex_residues or None,
+                        reference_sdf=rec.reference_ligand_sdf_path,
+                        progress_callback=_on_mp_prog,
+                    )
+                    st.session_state["docking_result"] = result
+                    st.session_state["docking_box"] = result.box
+                    st.success(f"다중 포켓 도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
+
+            elif run_ens_clicked:
+                progress_bar = progress_slot.progress(0.0, text="Ensemble 도킹 초기화 중...")
+
+                def _on_ens_prog(frac: float, message: str) -> None:
+                    progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
+
+                lig = _ensure_ligand(_on_ens_prog)
+                ens_receptors = []
+                if ens_mode.startswith("현재"):
+                    if rec.num_models <= 1:
+                        st.warning("현재 구조는 단일 모델입니다. 다중 스냅샷 업로드 모드를 사용하거나 NMR PDB(예: 1Z1M)를 불러오세요.")
+                    else:
+                        ens_receptors = prepare_nmr_ensemble(
+                            pdb_id_or_path=rec.raw_path,
+                            work_dir=WORK_ROOT / rec.pdb_id / "nmr_ensemble",
+                            max_models=int(ens_max_models),
+                            chains=rec.selected_chains or None,
+                            ph=rec.ph,
+                            keep_metals=bool(rec.kept_metals_cofactors),
+                            keep_waters=rec.kept_waters,
+                            progress_callback=_on_ens_prog,
+                        )
+                elif ens_uploads:
+                    up_dir = WORK_ROOT / rec.pdb_id / "uploaded_ensemble"
+                    up_dir.mkdir(parents=True, exist_ok=True)
+                    for idx_u, uf in enumerate(ens_uploads, start=1):
+                        _on_ens_prog(0.05 + 0.35 * ((idx_u - 1) / len(ens_uploads)), f"스냅샷 {uf.name} 전처리 중...")
+                        sf = up_dir / f"{idx_u:02d}_{re.sub(r'[^A-Za-z0-9._-]+', '_', uf.name)}"
+                        sf.write_bytes(uf.getvalue())
+                        rec_u = prepare_receptor(
+                            pdb_id_or_path=sf,
+                            work_dir=up_dir / f"prep_{idx_u:02d}",
+                            ph=rec.ph,
+                            keep_metals=True,
+                        )
+                        ens_receptors.append((uf.name, rec_u))
+                else:
+                    st.warning("스냅샷 PDB/mmCIF 파일을 2개 이상 업로드해 주세요.")
+
+                if ens_receptors:
+                    use_fixed_box = ens_box_mode.startswith("현재")
+                    result = dock_ensemble(
+                        receptors=ens_receptors,
+                        ligand=lig,
+                        output_dir=WORK_ROOT / rec.pdb_id / "docking_ensemble",
+                        fixed_box=active_box if use_fixed_box else None,
+                        exhaustiveness=min(int(exhaustiveness), 6),
+                        n_poses=int(n_poses),
+                        seed=int(seed),
+                        flex_residues=selected_flex_residues or None,
+                        progress_callback=_on_ens_prog,
+                    )
+                    st.session_state["docking_result"] = result
+                    st.success(f"Ensemble 도킹 완료! ({len(ens_receptors)}개 컨포메이션, {result.elapsed_seconds:.2f}초)")
+
+            elif run_ms_clicked:
+                progress_bar = progress_slot.progress(0.0, text="다중 pH 미소상태 도킹 초기화 중...")
+
+                def _on_ms_prog(frac: float, message: str) -> None:
+                    progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
+
+                lig = _ensure_ligand(_on_ms_prog)
+                src_smi = lig.input_smiles or lig.smiles
+                result, best_lig, ms_rows = dock_multi_microstate(
+                    receptor=rec,
+                    input_smiles=src_smi,
+                    ligand_name=lig.name,
+                    box=active_box,
+                    output_dir=WORK_ROOT / rec.pdb_id / "docking_microstates",
+                    ph=rec.ph,
+                    max_states=int(ms_max),
+                    exhaustiveness=int(exhaustiveness),
+                    n_poses=int(n_poses),
+                    seed=int(seed),
+                    flex_residues=selected_flex_residues or None,
+                    reference_sdf=rec.reference_ligand_sdf_path,
+                    progress_callback=_on_ms_prog,
+                )
+                st.session_state["prepared_ligand"] = best_lig
+                st.session_state["docking_result"] = result
+                st.dataframe(pd.DataFrame(ms_rows), use_container_width=True, hide_index=True)
+                st.success(f"다중 미소상태 도킹 완료! 최적 전하 q={best_lig.net_charge:+d}")
             else:
                 prev_res: Optional[DockingResult] = st.session_state["docking_result"]
                 if prev_res is not None:
@@ -1568,6 +1862,29 @@ def main() -> None:
                     delta="PASS (< 2.0 Å)" if (top1.rmsd_to_reference is not None and top1.rmsd_to_reference < 2.0) else None,
                 )
                 k3.metric("실행 시간", f"{res.elapsed_seconds:.2f} s")
+
+                if res.flexible_residues:
+                    st.info(f"🤸 유연 측쇄 적용됨: `{', '.join(res.flexible_residues)}` (아래 3D 뷰어에 회전된 측쇄 반영)")
+                if res.multi_pocket_summary:
+                    with st.expander("🔎 다중 포켓 탐색 비교 결과", expanded=True):
+                        st.dataframe(pd.DataFrame(res.multi_pocket_summary), use_container_width=True, hide_index=True)
+                if res.ensemble_summary:
+                    with st.expander("🧬 Ensemble 컨포메이션 비교 결과", expanded=True):
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Conformation": r["conformation"],
+                                        "Top-1 ΔG (kcal/mol)": r["top1_affinity_kcal_mol"],
+                                        "RMSD (Å)": r["top1_rmsd"],
+                                        "소요 (s)": r["elapsed_s"],
+                                    }
+                                    for r in res.ensemble_summary
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
 
                 pose_df = pd.DataFrame(
                     [

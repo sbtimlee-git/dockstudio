@@ -1,4 +1,4 @@
-"""AutoDock Vina protein-ligand docking engine with real-time progress, Meeko SDF & RMSD check."""
+"""AutoDock Vina protein-ligand docking engine supporting rigid & flexible side-chain docking, Meeko SDF & RMSD."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 from typing import List, Optional, Sequence
 
+import numpy as np
 from meeko import PDBQTMolecule, RDKitMolCreate
 from rdkit import Chem
-from rdkit.Chem import rdMolAlign
+from rdkit.Chem import rdFMCS, rdMolAlign
 from vina import Vina
 
 from dockstudio.core.models import (
@@ -23,25 +24,46 @@ from dockstudio.core.models import (
     PreparedReceptor,
 )
 from dockstudio.docking.base import DockingEngine, ProgressCallback
+from dockstudio.pdb.flexible import (
+    merge_flex_pose_into_receptor_pdb,
+    split_receptor_pdbqt_flexible,
+    strip_flex_residues_from_docked_pdbqt,
+)
 
 _VINA_PROGRESS_TOTAL_STARS = 51
 
 
 def compute_in_place_heavy_rmsd(pose_mol: Chem.Mol, ref_mol: Chem.Mol) -> Optional[float]:
-    """Symmetry-aware in-place heavy-atom RMSD (NO superposition) for redocking validation."""
+    """Symmetry-aware in-place heavy-atom RMSD (NO superposition) with MCS fallback for crystal/tautomer diffs."""
     try:
         prb = Chem.RemoveHs(Chem.Mol(pose_mol))
         ref = Chem.RemoveHs(Chem.Mol(ref_mol))
-        if prb.GetNumAtoms() != ref.GetNumAtoms():
-            return None
-        rmsd = rdMolAlign.CalcRMS(prb, ref)
-        return round(float(rmsd), 3)
+        if prb.GetNumAtoms() == ref.GetNumAtoms():
+            try:
+                rmsd = rdMolAlign.CalcRMS(prb, ref)
+                return round(float(rmsd), 3)
+            except Exception:
+                pass
+        # MCS fallback when reference crystal ligand has minor protonation/bond-order differences
+        mcs = rdFMCS.FindMCS([prb, ref], ringMatchesRingOnly=False, timeout=4)
+        if mcs.numAtoms >= max(4, int(0.65 * ref.GetNumAtoms())):
+            q = Chem.MolFromSmarts(mcs.smartsString)
+            m1 = prb.GetSubstructMatch(q)
+            m2 = ref.GetSubstructMatch(q)
+            if m1 and m2 and len(m1) == len(m2):
+                c1, c2 = prb.GetConformer(), ref.GetConformer()
+                d2 = []
+                for a1, a2 in zip(m1, m2):
+                    p1, p2 = c1.GetAtomPosition(a1), c2.GetAtomPosition(a2)
+                    d2.append((p1.x - p2.x) ** 2 + (p1.y - p2.y) ** 2 + (p1.z - p2.z) ** 2)
+                return round(float(np.sqrt(np.mean(d2))), 3)
     except Exception:
         return None
+    return None
 
 
 class VinaDockingEngine(DockingEngine):
-    """AutoDock Vina backend returning bond-order-preserving SDF poses (MD-ready)."""
+    """AutoDock Vina backend supporting rigid & flexible side-chain docking with bond-order-preserving SDF poses."""
 
     name = "autodock_vina"
 
@@ -58,6 +80,7 @@ class VinaDockingEngine(DockingEngine):
         n_poses: int,
         seed: int,
         progress_callback: ProgressCallback,
+        flex_pdbqt: Optional[str] = None,
     ) -> List[List[float]]:
         meta_path = docked_pdbqt_path.with_suffix(".meta.json")
         cmd = [
@@ -76,6 +99,8 @@ class VinaDockingEngine(DockingEngine):
             "--out-pdbqt", str(docked_pdbqt_path),
             "--out-meta", str(meta_path),
         ]
+        if flex_pdbqt:
+            cmd.extend(["--flex", flex_pdbqt])
 
         progress_callback(0.03, "그리드 맵(Affinity Maps) 계산 준비 중...")
         proc = subprocess.Popen(
@@ -102,9 +127,10 @@ class VinaDockingEngine(DockingEngine):
                 frac_search = min(1.0, stars / _VINA_PROGRESS_TOTAL_STARS)
                 overall = 0.12 + 0.80 * frac_search
                 elapsed = time.perf_counter() - t0
+                mode_tag = "유연 측쇄 Vina" if flex_pdbqt else "AutoDock Vina"
                 progress_callback(
                     overall,
-                    f"AutoDock Vina 포즈 탐색 중... {int(frac_search * 100)}% ({elapsed:.1f}s)",
+                    f"{mode_tag} 포즈 탐색 중... {int(frac_search * 100)}% ({elapsed:.1f}s)",
                 )
             elif ch == "\n":
                 stripped = line_buf.strip()
@@ -146,17 +172,30 @@ class VinaDockingEngine(DockingEngine):
         n_poses: int = 9,
         seed: int = 42,
         reference_sdf: Optional[str | Path] = None,
+        flex_residues: Optional[Sequence[str]] = None,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> DockingResult:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         docked_pdbqt_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.pdbqt"
 
+        rigid_pdbqt = receptor.receptor_pdbqt_path
+        flex_pdbqt: Optional[str] = None
+        applied_flex: List[str] = []
+        if flex_residues:
+            r_path, f_path, applied_flex = split_receptor_pdbqt_flexible(
+                receptor.receptor_pdbqt_path,
+                flex_residues=flex_residues,
+                output_dir=out_dir / "flex_prep",
+            )
+            rigid_pdbqt = str(r_path)
+            flex_pdbqt = str(f_path)
+
         t0 = time.perf_counter()
         energies: Sequence[Sequence[float]]
         if progress_callback is not None:
             energies = self._run_vina_with_progress(
-                receptor_pdbqt=receptor.receptor_pdbqt_path,
+                receptor_pdbqt=rigid_pdbqt,
                 ligand_pdbqt=ligand.pdbqt_path,
                 box=box,
                 docked_pdbqt_path=docked_pdbqt_path,
@@ -164,10 +203,14 @@ class VinaDockingEngine(DockingEngine):
                 n_poses=n_poses,
                 seed=seed,
                 progress_callback=progress_callback,
+                flex_pdbqt=flex_pdbqt,
             )
         else:
             v = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
-            v.set_receptor(receptor.receptor_pdbqt_path)
+            if flex_pdbqt:
+                v.set_receptor(rigid_pdbqt, flex_pdbqt)
+            else:
+                v.set_receptor(rigid_pdbqt)
             v.set_ligand_from_file(ligand.pdbqt_path)
             v.compute_vina_maps(
                 center=list(box.center),
@@ -180,7 +223,6 @@ class VinaDockingEngine(DockingEngine):
         if progress_callback is not None:
             progress_callback(0.96, "Meeko SDF 복원 및 RMSD 계산 중...")
 
-        # Parse true rmsd_lb / rmsd_ub (relative to Pose 1) from REMARK VINA RESULT lines
         pdbqt_text = docked_pdbqt_path.read_text(encoding="utf-8")
         vina_rmsds: List[tuple[float, float]] = []
         for line in pdbqt_text.splitlines():
@@ -189,8 +231,9 @@ class VinaDockingEngine(DockingEngine):
                 if len(parts) >= 6:
                     vina_rmsds.append((round(float(parts[4]), 3), round(float(parts[5]), 3)))
 
-        # Reconstruct bond-order-preserving multi-conformer RDKit molecule via Meeko
-        pmol = PDBQTMolecule(pdbqt_text, skip_typing=True)
+        # Strip flexible residue blocks before Meeko ligand SDF reconstruction
+        lig_only_pdbqt = strip_flex_residues_from_docked_pdbqt(pdbqt_text) if applied_flex else pdbqt_text
+        pmol = PDBQTMolecule(lig_only_pdbqt, skip_typing=True)
         rdmols = RDKitMolCreate.from_pdbqt_mol(pmol)
         if not rdmols or rdmols[0] is None:
             raise RuntimeError("Meeko failed to reconstruct RDKit poses from Vina PDBQT output.")
@@ -200,6 +243,9 @@ class VinaDockingEngine(DockingEngine):
         if reference_sdf and Path(reference_sdf).exists():
             suppl = Chem.SDMolSupplier(str(reference_sdf), removeHs=True)
             ref_mol = next((m for m in suppl if m is not None), None)
+            if ref_mol is None:
+                suppl2 = Chem.SDMolSupplier(str(reference_sdf), removeHs=True, sanitize=False)
+                ref_mol = next((m for m in suppl2 if m is not None), None)
 
         docked_sdf_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.sdf"
         writer = Chem.SDWriter(str(docked_sdf_path))
@@ -208,7 +254,6 @@ class VinaDockingEngine(DockingEngine):
         n_confs = combined_mol.GetNumConformers()
         for idx in range(min(len(energies), n_confs)):
             rank = idx + 1
-            # Vina.energies() columns: [total, inter, intra, torsions, intra_best_pose]
             aff = round(float(energies[idx][0]), 3)
             inter_e = round(float(energies[idx][1]), 3) if len(energies[idx]) > 1 else None
             intra_e = round(float(energies[idx][2]), 3) if len(energies[idx]) > 2 else None
@@ -245,16 +290,28 @@ class VinaDockingEngine(DockingEngine):
             )
         writer.close()
 
+        flex_rec_pdb: Optional[str] = None
+        if applied_flex:
+            flex_pdb_path = merge_flex_pose_into_receptor_pdb(
+                receptor.receptor_pdb_path,
+                docked_pdbqt_path,
+                out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_flex_pose1.pdb",
+                pose_rank=1,
+            )
+            flex_rec_pdb = str(flex_pdb_path.resolve())
+
         elapsed = round(time.perf_counter() - t0, 2)
         if progress_callback is not None:
             progress_callback(1.0, f"도킹 완료! ({elapsed:.2f}s)")
 
         return DockingResult(
-            engine=self.name,
-            receptor_pdb_path=receptor.receptor_pdb_path,
+            engine=f"{self.name}_flex" if applied_flex else self.name,
+            receptor_pdb_path=flex_rec_pdb or receptor.receptor_pdb_path,
             docked_sdf_path=str(docked_sdf_path.resolve()),
             docked_pdbqt_path=str(docked_pdbqt_path.resolve()),
             box=box,
             poses=poses,
             elapsed_seconds=elapsed,
+            flexible_residues=applied_flex,
+            flex_receptor_pdb_path=flex_rec_pdb,
         )

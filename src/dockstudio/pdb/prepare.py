@@ -1,4 +1,4 @@
-"""Protein receptor cleanup, co-crystal ligand extraction, pH protonation, and PDBQT export."""
+"""Protein receptor cleanup, chain/NMR model selection, metal/cofactor/water retention, pH protonation, and PDBQT export."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import io
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import gemmi
 import numpy as np
@@ -18,12 +18,22 @@ from rdkit.Chem import AllChem
 from dockstudio.core.models import CoCrystalLigand, DockingBox, PreparedReceptor
 from dockstudio.pdb.search import download_structure, fetch_ccd_ligand_info
 
+CATALYTIC_METALS = frozenset({
+    "ZN", "MG", "MN", "FE", "CA", "CU", "CO", "NI",
+})
+
+COMMON_COFACTORS = frozenset({
+    "HEM", "HEC", "NAD", "NAP", "NDP", "FAD", "FMN",
+    "ATP", "ADP", "GTP", "GDP", "SAH", "SAM", "PLP", "FMN", "COA",
+})
+
+WATER_RESNAMES = frozenset({"HOH", "WAT", "DOD"})
+
 DEFAULT_SOLVENT_RES = frozenset({
     "HOH", "WAT", "DOD", "DMS", "DMSO", "SO4", "PO4", "GOL", "EDO",
-    "ACT", "ACE", "CL", "NA", "K", "MG", "CA", "ZN", "MN", "FE",
-    "IOD", "PEG", "MPD", "TRS", "MES", "EPE", "CIT", "FMT", "BME",
-    "UNX", "UNL",
-})
+    "ACT", "ACE", "CL", "NA", "K", "IOD", "PEG", "MPD", "TRS", "MES",
+    "EPE", "CIT", "FMT", "BME", "UNX", "UNL",
+}) | CATALYTIC_METALS
 
 AROMATIC_RES_ATOMS = {
     "PHE": {"CG", "CD1", "CD2", "CE1", "CE2", "CZ"},
@@ -36,23 +46,108 @@ AROMATIC_RES_ATOMS = {
 }
 
 
-def _read_as_pdb_lines(structure_path: Path) -> List[str]:
+def _count_models(structure_path: Path) -> int:
     if structure_path.suffix.lower() in (".cif", ".mmcif"):
         st = gemmi.read_structure(str(structure_path))
+        return max(1, len(st))
+    count = 0
+    for line in structure_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("MODEL "):
+            count += 1
+    return max(1, count)
+
+
+def _read_as_pdb_lines(structure_path: Path, model_index: int = 1) -> List[str]:
+    """Read a PDB or mmCIF file and return lines for the requested 1-indexed MODEL."""
+    if structure_path.suffix.lower() in (".cif", ".mmcif"):
+        st = gemmi.read_structure(str(structure_path))
+        if len(st) > 1:
+            idx = max(0, min(len(st) - 1, model_index - 1))
+            single = gemmi.Structure()
+            single.name = st.name
+            single.cell = st.cell
+            single.spacegroup_hm = st.spacegroup_hm
+            single.add_model(st[idx])
+            return single.make_minimal_pdb().splitlines(keepends=True)
         return st.make_minimal_pdb().splitlines(keepends=True)
-    return structure_path.read_text(encoding="utf-8", errors="replace").splitlines(
-        keepends=True
-    )
+
+    all_lines = structure_path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    has_models = any(ln.startswith("MODEL ") for ln in all_lines)
+    if not has_models:
+        return all_lines
+
+    selected: List[str] = []
+    cur_model = 0
+    in_target = False
+    for ln in all_lines:
+        if ln.startswith("MODEL "):
+            cur_model += 1
+            in_target = (cur_model == model_index)
+            continue
+        if ln.startswith("ENDMDL"):
+            if in_target:
+                break
+            in_target = False
+            continue
+        if in_target or cur_model == 0:
+            selected.append(ln)
+    if not any(ln.startswith("ATOM  ") for ln in selected):
+        # Fallback to first model if requested index out of bounds
+        return _read_as_pdb_lines(structure_path, model_index=1) if model_index != 1 else all_lines
+    return selected
+
+
+def inspect_structure_metadata(
+    structure_path: str | Path,
+    model_index: int = 1,
+    fetch_ccd: bool = False,
+) -> Dict[str, Any]:
+    """Quickly inspect chains, NMR model count, catalytic metals/cofactors, waters, and ligands."""
+    path = Path(structure_path)
+    num_models = _count_models(path)
+    lines = _read_as_pdb_lines(path, model_index=model_index)
+
+    chains_order: List[str] = []
+    chains_seen: Set[str] = set()
+    metals_cofactors: Set[str] = set()
+    water_keys: Set[Tuple[str, str]] = set()
+
+    for line in lines:
+        if line.startswith("ATOM  "):
+            ch = line[21:22].strip() or "A"
+            if ch not in chains_seen:
+                chains_seen.add(ch)
+                chains_order.append(ch)
+        elif line.startswith("HETATM"):
+            resname = line[17:20].strip().upper()
+            ch = line[21:22].strip() or "A"
+            resseq = line[22:26].strip()
+            if resname in WATER_RESNAMES:
+                water_keys.add((ch, resseq))
+            elif resname in CATALYTIC_METALS or resname in COMMON_COFACTORS:
+                metals_cofactors.add(resname)
+
+    ligands = inspect_pdb_ligands(path, fetch_ccd=fetch_ccd, model_index=model_index)
+    return {
+        "chains": chains_order,
+        "num_models": num_models,
+        "metals_cofactors": sorted(metals_cofactors),
+        "water_count": len(water_keys),
+        "ligands": ligands,
+    }
 
 
 def inspect_pdb_ligands(
     structure_path: str | Path,
     fetch_ccd: bool = True,
     min_heavy_atoms: int = 6,
+    model_index: int = 1,
+    chains: Optional[Sequence[str]] = None,
 ) -> List[CoCrystalLigand]:
     """Detect non-solvent co-crystal small-molecule ligands in a PDB/mmCIF file."""
     path = Path(structure_path)
-    lines = _read_as_pdb_lines(path)
+    lines = _read_as_pdb_lines(path, model_index=model_index)
+    wanted_chains = {c.strip().upper() for c in chains} if chains else None
 
     groups: Dict[Tuple[str, str, str], List[List[float]]] = defaultdict(list)
     seen: Set[Tuple[str, str, str, str]] = set()
@@ -66,11 +161,13 @@ def inspect_pdb_ligands(
         resname = line[17:20].strip().upper()
         if resname in DEFAULT_SOLVENT_RES:
             continue
+        chain_id = line[21:22].strip() or "A"
+        if wanted_chains is not None and chain_id.upper() not in wanted_chains:
+            continue
         atom_name = line[12:16].strip()
         elem = line[76:78].strip().upper() if len(line) >= 78 else ""
         if elem == "H":
             continue
-        chain_id = line[21:22].strip() or "A"
         resseq = line[22:26].strip()
         key = (resname, chain_id, resseq)
         atom_key = (resname, chain_id, resseq, atom_name)
@@ -153,35 +250,57 @@ def _extract_reference_ligand(
     try:
         raw_mol = Chem.MolFromPDBBlock("".join(lig_lines), removeHs=True, sanitize=False)
         if raw_mol is not None:
-            if ligand.smiles:
-                template = Chem.MolFromSmiles(ligand.smiles)
-                if template is not None:
-                    raw_mol = AllChem.AssignBondOrdersFromTemplate(template, raw_mol)
-            Chem.SanitizeMol(raw_mol)
-            raw_mol.SetProp("_Name", f"{ligand.resname}_{ligand.chain_id}{ligand.resseq}")
-            sdf_path = output_dir / f"ref_ligand_{ligand.resname}_{ligand.chain_id}{ligand.resseq}.sdf"
-            writer = Chem.SDWriter(str(sdf_path))
-            writer.write(raw_mol)
-            writer.close()
+            sanitized = False
+            try:
+                if ligand.smiles:
+                    template = Chem.MolFromSmiles(ligand.smiles)
+                    if template is not None:
+                        raw_mol = AllChem.AssignBondOrdersFromTemplate(template, raw_mol)
+                Chem.SanitizeMol(raw_mol)
+                sanitized = True
+            except Exception:
+                # Fallback for slightly distorted crystal ligands (e.g. 2.8 A resolution): keep geometry without kekulize error
+                raw_mol = Chem.MolFromPDBBlock("".join(lig_lines), removeHs=True, sanitize=False)
+
+            if raw_mol is not None:
+                raw_mol.SetProp("_Name", f"{ligand.resname}_{ligand.chain_id}{ligand.resseq}")
+                sdf_path = output_dir / f"ref_ligand_{ligand.resname}_{ligand.chain_id}{ligand.resseq}.sdf"
+                writer = Chem.SDWriter(str(sdf_path))
+                if not sanitized:
+                    writer.SetKekulize(False)
+                writer.write(raw_mol)
+                writer.close()
     except Exception:
         sdf_path = None
 
     return pdb_path, sdf_path
 
 
-def _filter_protein_lines(
+def _filter_protein_and_hetatms(
     lines: List[str],
+    chains: Optional[Sequence[str]] = None,
     keep_waters: bool = False,
     keep_resnames: Optional[Set[str]] = None,
-) -> Tuple[List[str], np.ndarray]:
+    water_center: Optional[Tuple[float, float, float]] = None,
+    water_radius_a: Optional[float] = 5.5,
+) -> Tuple[List[str], List[str], np.ndarray, List[str], int]:
+    """Filter protein ATOM lines and preserved HETATM (metals/cofactors/waters) separately."""
+    wanted_chains = {c.strip().upper() for c in chains} if chains else None
     keep_set = {r.upper() for r in (keep_resnames or set())}
+
     protein_lines: List[str] = []
+    hetatm_lines: List[str] = []
     coords: List[List[float]] = []
     seen_keys: Set[Tuple[str, str, str, str]] = set()
+    kept_het_resnames: Set[str] = set()
+    kept_water_count = 0
+    w_center_arr = np.asarray(water_center, dtype=float) if water_center is not None else None
 
     for line in lines:
         if line.startswith("TER"):
-            protein_lines.append(line if line.endswith("\n") else line + "\n")
+            ch = line[21:22].strip().upper() if len(line) >= 22 else ""
+            if wanted_chains is None or not ch or ch in wanted_chains:
+                protein_lines.append(line if line.endswith("\n") else line + "\n")
             continue
         if not (line.startswith("ATOM  ") or line.startswith("HETATM")):
             continue
@@ -191,20 +310,11 @@ def _filter_protein_lines(
         atom_name = line[12:16].strip()
         resname = line[17:20].strip().upper()
         chain_id = line[21:22]
-        resseq = line[22:27]
-        is_water = resname in ("HOH", "WAT", "DOD")
-
-        if line.startswith("HETATM"):
-            if not ((is_water and keep_waters) or (resname in keep_set)):
-                continue
-        else:
-            if is_water and not keep_waters:
-                continue
-
-        atom_key = (chain_id, resseq, resname, atom_name)
-        if atom_key in seen_keys:
+        chain_norm = chain_id.strip().upper() or "A"
+        if wanted_chains is not None and chain_norm not in wanted_chains:
             continue
-        seen_keys.add(atom_key)
+        resseq = line[22:27]
+        is_water = resname in WATER_RESNAMES
 
         try:
             x = float(line[30:38])
@@ -213,14 +323,38 @@ def _filter_protein_lines(
         except ValueError:
             continue
 
+        atom_key = (chain_id, resseq, resname, atom_name)
+        if atom_key in seen_keys:
+            continue
+
         clean_line = line[:16] + " " + line[17:]
         if not clean_line.endswith("\n"):
             clean_line += "\n"
+
+        if line.startswith("HETATM"):
+            if is_water:
+                if not keep_waters:
+                    continue
+                if w_center_arr is not None and water_radius_a is not None:
+                    if float(np.linalg.norm(np.array([x, y, z]) - w_center_arr)) > water_radius_a:
+                        continue
+                seen_keys.add(atom_key)
+                hetatm_lines.append(clean_line)
+                kept_water_count += 1
+            elif resname in keep_set:
+                seen_keys.add(atom_key)
+                hetatm_lines.append(clean_line)
+                kept_het_resnames.add(resname)
+            continue
+
+        if is_water:
+            continue
+        seen_keys.add(atom_key)
         protein_lines.append(clean_line)
         coords.append([x, y, z])
 
     center = np.mean(coords, axis=0) if coords else np.zeros(3)
-    return protein_lines, center
+    return protein_lines, hetatm_lines, center, sorted(kept_het_resnames), kept_water_count
 
 
 def _openmm_protonate(
@@ -253,8 +387,16 @@ def _openmm_protonate(
     return buf.getvalue().splitlines(keepends=True), state_counts
 
 
+def _append_hetatms_to_pdb(protein_pdb_lines: List[str], hetatm_lines: List[str]) -> List[str]:
+    """Cleanly append preserved catalytic metals, cofactors, or waters before END."""
+    if not hetatm_lines:
+        return protein_pdb_lines
+    body = [ln for ln in protein_pdb_lines if not ln.startswith("END")]
+    return body + hetatm_lines + ["END\n"]
+
+
 def pdb_to_receptor_pdbqt(receptor_pdb: Path, output_pdbqt: Path) -> Tuple[Path, int]:
-    """Convert a protonated receptor PDB into AutoDock Vina rigid PDBQT with polar HD atoms."""
+    """Convert a protonated receptor PDB (with optional catalytic metals/cofactors/waters) into Vina PDBQT."""
     heavy_coords: List[Tuple[np.ndarray, str]] = []
     records: List[Tuple[str, str, str, float, float, float, str]] = []
 
@@ -271,7 +413,10 @@ def pdb_to_receptor_pdbqt(receptor_pdb: Path, output_pdbqt: Path) -> Tuple[Path,
             continue
         elem = line[76:78].strip().upper() if len(line) >= 78 else ""
         if not elem:
-            elem = re.sub(r"[^A-Za-z]", "", atom_name)[:1].upper()
+            if resname in CATALYTIC_METALS:
+                elem = resname
+            else:
+                elem = re.sub(r"[^A-Za-z]", "", atom_name)[:1].upper()
         records.append((line, atom_name, resname, x, y, z, elem))
         if elem != "H":
             heavy_coords.append((np.array([x, y, z], dtype=float), elem))
@@ -307,7 +452,7 @@ def pdb_to_receptor_pdbqt(receptor_pdb: Path, output_pdbqt: Path) -> Tuple[Path,
             ad4 = "SA"
         elif elem == "P":
             ad4 = "P"
-        elif elem in ("F", "CL", "BR", "I", "MG", "ZN", "FE", "CA", "MN"):
+        elif elem in ("F", "CL", "BR", "I", "MG", "ZN", "FE", "CA", "MN", "CU", "CO", "NI"):
             ad4 = elem.capitalize()
         else:
             ad4 = "C"
@@ -326,11 +471,15 @@ def prepare_receptor(
     work_dir: str | Path,
     ph: float = 7.4,
     ligand_resname: Optional[str] = None,
+    chains: Optional[Sequence[str]] = None,
+    model_index: int = 1,
+    keep_metals: bool = True,
     keep_waters: bool = False,
     keep_resnames: Optional[Set[str]] = None,
+    water_radius_a: Optional[float] = 5.5,
     box_padding_size: float = 22.0,
 ) -> PreparedReceptor:
-    """Download (if PDB ID), clean, protonate at target pH, and generate Vina PDBQT."""
+    """Download (if PDB ID), filter chains/model/metals/waters, protonate at target pH, and export Vina PDBQT."""
     out_dir = Path(work_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -343,8 +492,17 @@ def prepare_receptor(
         safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_path.stem).strip("_")
         pdb_id = (safe_stem or "UPLOADED").upper()
 
-    raw_lines = _read_as_pdb_lines(raw_path)
-    detected_ligands = inspect_pdb_ligands(raw_path, fetch_ccd=True)
+    meta = inspect_structure_metadata(raw_path, model_index=model_index, fetch_ccd=False)
+    avail_chains: List[str] = meta["chains"]
+    num_models: int = meta["num_models"]
+    avail_metals_cofactors: List[str] = meta["metals_cofactors"]
+    total_water_count: int = meta["water_count"]
+
+    sel_chains = [c.strip().upper() for c in chains if c.strip()] if chains else avail_chains
+    raw_lines = _read_as_pdb_lines(raw_path, model_index=model_index)
+    detected_ligands = inspect_pdb_ligands(
+        raw_path, fetch_ccd=True, model_index=model_index, chains=sel_chains if chains else None
+    )
 
     selected_lig: Optional[CoCrystalLigand] = None
     if ligand_resname:
@@ -363,11 +521,20 @@ def prepare_receptor(
             raw_lines, selected_lig, out_dir
         )
 
-    protein_lines, protein_center = _filter_protein_lines(
-        raw_lines, keep_waters=keep_waters, keep_resnames=keep_resnames
+    effective_keep: Set[str] = {r.upper() for r in (keep_resnames or set())}
+    if keep_metals:
+        effective_keep |= CATALYTIC_METALS
+
+    protein_lines, hetatm_lines, protein_center, kept_het_names, kept_waters_n = _filter_protein_and_hetatms(
+        raw_lines,
+        chains=sel_chains if chains else None,
+        keep_waters=keep_waters,
+        keep_resnames=effective_keep,
+        water_center=selected_lig.center if selected_lig is not None else None,
+        water_radius_a=water_radius_a if selected_lig is not None else None,
     )
     if not protein_lines:
-        raise ValueError(f"No protein ATOM records found in {raw_path}")
+        raise ValueError(f"No protein ATOM records found in {raw_path} (chains={sel_chains})")
 
     try:
         protonated_lines, titratable_states = _openmm_protonate(protein_lines, ph=ph)
@@ -377,12 +544,21 @@ def prepare_receptor(
         titratable_states = {}
         backend = f"clean_only_fallback ({type(exc).__name__})"
 
-    receptor_pdb = out_dir / f"{pdb_id.lower()}_receptor_pH{ph:.1f}.pdb"
-    receptor_pdb.write_text("".join(protonated_lines), encoding="utf-8")
+    final_pdb_lines = _append_hetatms_to_pdb(protonated_lines, hetatm_lines)
+
+    tag_parts = [pdb_id.lower()]
+    if chains:
+        tag_parts.append("ch" + "".join(sel_chains))
+    if num_models > 1:
+        tag_parts.append(f"m{model_index}")
+    stem = "_".join(tag_parts)
+
+    receptor_pdb = out_dir / f"{stem}_receptor_pH{ph:.1f}.pdb"
+    receptor_pdb.write_text("".join(final_pdb_lines), encoding="utf-8")
 
     total_h = sum(
         1
-        for line in protonated_lines
+        for line in final_pdb_lines
         if line.startswith(("ATOM  ", "HETATM"))
         and (
             (len(line) >= 78 and line[76:78].strip().upper() == "H")
@@ -390,7 +566,7 @@ def prepare_receptor(
         )
     )
 
-    receptor_pdbqt = out_dir / f"{pdb_id.lower()}_receptor_pH{ph:.1f}.pdbqt"
+    receptor_pdbqt = out_dir / f"{stem}_receptor_pH{ph:.1f}.pdbqt"
     _, polar_hd = pdb_to_receptor_pdbqt(receptor_pdb, receptor_pdbqt)
 
     if selected_lig is not None:
@@ -412,6 +588,14 @@ def prepare_receptor(
         total_hydrogens=total_h,
         polar_hd_donors=polar_hd,
         titratable_states=titratable_states,
+        available_chains=avail_chains,
+        selected_chains=sel_chains,
+        num_models=num_models,
+        selected_model=model_index,
+        available_metals_cofactors=avail_metals_cofactors,
+        kept_metals_cofactors=kept_het_names,
+        water_count=total_water_count,
+        kept_waters=keep_waters and kept_waters_n > 0,
         detected_ligands=detected_ligands,
         selected_ligand=selected_lig,
         reference_ligand_pdb_path=str(ref_pdb_path.resolve()) if ref_pdb_path else None,

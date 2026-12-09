@@ -1,4 +1,4 @@
-"""Subprocess worker for AutoDock Vina so real-time C++ progress ticks can be streamed."""
+"""Subprocess worker for AutoDock Vina supporting rigid and flexible side-chain docking with real-time progress."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from vina import Vina
 def main() -> int:
     parser = argparse.ArgumentParser(description="Internal AutoDock Vina worker.")
     parser.add_argument("--receptor", required=True)
+    parser.add_argument("--flex", default=None)
     parser.add_argument("--ligand", required=True)
     parser.add_argument("--center", nargs=3, type=float, required=True)
     parser.add_argument("--box-size", nargs=3, type=float, required=True)
@@ -26,7 +27,10 @@ def main() -> int:
 
     print("DOCKSTUDIO_STAGE:MAPS", flush=True)
     v = Vina(sf_name="vina", cpu=args.cpu, seed=args.seed, verbosity=1)
-    v.set_receptor(args.receptor)
+    if args.flex:
+        v.set_receptor(args.receptor, args.flex)
+    else:
+        v.set_receptor(args.receptor)
     v.set_ligand_from_file(args.ligand)
     v.compute_vina_maps(center=args.center, box_size=args.box_size)
 
