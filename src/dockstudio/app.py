@@ -34,14 +34,17 @@ def render_3dmol_viewer(
     ref_format: str = "sdf",
     docked_ligand_sdf: Optional[str] = None,
     highlighted_contacts: Optional[List[BindingContact]] = None,
-    show_protein_cartoon: bool = True,
-    show_ball_and_stick: bool = True,
-    show_contact_lines: bool = True,
-    show_residue_labels: bool = True,
+    show_toolbar: bool = False,
+    initial_show_protein: bool = True,
+    initial_show_ball_and_stick: bool = True,
+    initial_show_ref: bool = True,
+    initial_show_interactions: bool = True,
+    initial_show_box: bool = False,
+    view_storage_key: Optional[str] = None,
     enable_click_toggle: bool = True,
     height: int = 540,
 ) -> None:
-    """Embed an interactive 3Dmol.js viewer with Ball-and-Stick functional groups & click toggling."""
+    """Embed an interactive 3Dmol.js viewer with zero-reload client-side toggles & locked camera."""
     rec_js = json.dumps(receptor_pdb_text)
     ref_js = json.dumps(ref_ligand_text) if ref_ligand_text else "null"
     dock_js = json.dumps(docked_ligand_sdf) if docked_ligand_sdf else "null"
@@ -74,11 +77,91 @@ def render_3dmol_viewer(
         for c in (highlighted_contacts or [])
     ]
     contacts_js = json.dumps(contacts_payload)
+    storage_key_js = json.dumps(view_storage_key)
+
+    toolbar_html = ""
+    total_height = height + 12
+    if show_toolbar:
+        total_height = height + 62
+        ref_chk_html = (
+            '<label class="ds-chk"><input type="checkbox" id="chk-ref"><span>원본 공결정 리간드</span></label>'
+            if ref_ligand_text
+            else ""
+        )
+        box_chk_html = (
+            '<label class="ds-chk"><input type="checkbox" id="chk-box"><span>Docking Box</span></label>'
+            if box
+            else ""
+        )
+        toolbar_html = f"""
+        <div class="ds-toolbar">
+          <div class="ds-toolbar-left">
+            <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기 Ball-and-Stick</span></label>
+            <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
+            {ref_chk_html}
+            <label class="ds-chk"><input type="checkbox" id="chk-int"><span>상호작용</span></label>
+            {box_chk_html}
+          </div>
+          <button id="btn-reset-view" class="ds-btn" title="카메라 시점 초기화">↺ 시점 초기화</button>
+        </div>
+        """
 
     html = f"""
+    <style>
+      body {{ margin: 0; padding: 0; background: transparent; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+      .ds-toolbar {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 8px 12px;
+        margin-bottom: 8px;
+        background: #111827;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        color: #f1f5f9;
+        font-size: 13px;
+      }}
+      .ds-toolbar-left {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 18px;
+      }}
+      .ds-chk {{
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        user-select: none;
+        color: #e2e8f0;
+      }}
+      .ds-chk input[type="checkbox"] {{
+        width: 15px;
+        height: 15px;
+        accent-color: #ff4b4b;
+        cursor: pointer;
+        margin: 0;
+      }}
+      .ds-btn {{
+        background: #1e293b;
+        color: #e2e8f0;
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }}
+      .ds-btn:hover {{
+        background: #334155;
+        border-color: #94a3b8;
+      }}
+    </style>
+    {toolbar_html}
     <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
       <div id="viewer" style="width: 100%; height: 100%;"></div>
-      <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.78); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-family: sans-serif; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: auto;">
+      <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.78); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: none;">
         <span>💡 단백질 잔기를 <b>클릭</b>하면 작용기 Ball-and-Stick 표시를 직접 켜고 끌 수 있습니다</span>
         <span id="picked-info" style="margin-left: 8px; color: #fbbf24; font-weight: 600;"></span>
       </div>
@@ -94,12 +177,10 @@ def render_3dmol_viewer(
         viewer.addModel(recData, "pdb");
 
         const refData = {ref_js};
+        let mRef = null;
         let zoomTarget = {{ model: 0 }};
         if (refData) {{
-          const mRef = viewer.addModel(refData, {json.dumps(ref_format)});
-          mRef.setStyle({{}}, {{
-            stick: {{ colorscheme: "greenCarbon", radius: 0.20, opacity: 0.85 }}
-          }});
+          mRef = viewer.addModel(refData, {json.dumps(ref_format)});
           zoomTarget = {{ model: mRef.getID() }};
         }}
 
@@ -114,46 +195,63 @@ def render_3dmol_viewer(
         }}
 
         const box = {box_js};
-        if (box) {{
-          viewer.addBox({{
-            center: {{ x: box.cx, y: box.cy, z: box.cz }},
-            dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
-            color: "#f59e0b",
-            opacity: 0.16,
-            wireframe: false
-          }});
-          viewer.addBox({{
-            center: {{ x: box.cx, y: box.cy, z: box.cz }},
-            dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
-            color: "#fbbf24",
-            wireframe: true
-          }});
+        const contacts = {contacts_js};
+        const enableClick = {json.dumps(enable_click_toggle)};
+        const storageKey = {storage_key_js};
+
+        const state = {{
+          showBallStick: {json.dumps(initial_show_ball_and_stick)},
+          showProtein: {json.dumps(initial_show_protein)},
+          showRef: {json.dumps(initial_show_ref)},
+          showInteractions: {json.dumps(initial_show_interactions)},
+          showBox: {json.dumps(initial_show_box)},
+        }};
+
+        // Restore saved toggle states if user adjusted Streamlit sliders while staying on same pose
+        if (storageKey) {{
+          try {{
+            const savedState = localStorage.getItem("ds_state_" + storageKey);
+            if (savedState) {{
+              Object.assign(state, JSON.parse(savedState));
+            }}
+          }} catch (e) {{}}
         }}
 
-        const contacts = {contacts_js};
-        const showCartoon = {json.dumps(show_protein_cartoon)};
-        const showBallStick = {json.dumps(show_ball_and_stick)};
-        const showLines = {json.dumps(show_contact_lines)};
-        const showLabels = {json.dumps(show_residue_labels)};
-        const enableClick = {json.dumps(enable_click_toggle)};
+        function persistState() {{
+          if (!storageKey) return;
+          try {{
+            localStorage.setItem("ds_state_" + storageKey, JSON.stringify(state));
+          }} catch (e) {{}}
+        }}
+
+        function persistCamera() {{
+          if (!storageKey) return;
+          try {{
+            const v = viewer.getView();
+            if (v && v.length === 8) {{
+              localStorage.setItem("ds_cam_" + storageKey, JSON.stringify(v));
+            }}
+          }} catch (e) {{}}
+        }}
 
         // Track active Ball-and-Stick residues as Map<"chain:resi", {{chain, resi, label, xyz}}>
         const activeResidues = new Map();
-        if (showBallStick) {{
-          for (const c of contacts) {{
-            activeResidues.set(c.chain + ":" + c.resi, {{
-              chain: c.chain,
-              resi: c.resi,
-              label: c.label,
-              xyz: c.rec_xyz
-            }});
-          }}
+        for (const c of contacts) {{
+          activeResidues.set(c.chain + ":" + c.resi, {{
+            chain: c.chain,
+            resi: c.resi,
+            label: c.label,
+            xyz: c.rec_xyz
+          }});
         }}
 
-        function applyProteinStyles() {{
+        function redrawScene() {{
           viewer.removeAllLabels();
-          const hasHighlights = activeResidues.size > 0;
-          if (showCartoon) {{
+          viewer.removeAllShapes();
+
+          // 1. Protein cartoon
+          const hasHighlights = state.showBallStick && activeResidues.size > 0;
+          if (state.showProtein) {{
             viewer.setStyle({{ model: 0 }}, {{
               cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
             }});
@@ -161,28 +259,43 @@ def render_3dmol_viewer(
             viewer.setStyle({{ model: 0 }}, {{}});
           }}
 
-          activeResidues.forEach((r) => {{
-            viewer.addStyle(
-              {{ model: 0, chain: r.chain, resi: r.resi }},
-              {{
-                stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
-                sphere: {{ scale: 0.26, colorscheme: "orangeCarbon" }}
+          // 2. Selected interacting protein residues (Ball-and-Stick)
+          if (state.showBallStick) {{
+            activeResidues.forEach((r) => {{
+              viewer.addStyle(
+                {{ model: 0, chain: r.chain, resi: r.resi }},
+                {{
+                  stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
+                  sphere: {{ scale: 0.26, colorscheme: "orangeCarbon" }}
+                }}
+              );
+              if (state.showInteractions && r.xyz) {{
+                viewer.addLabel(r.label, {{
+                  position: {{ x: r.xyz[0], y: r.xyz[1], z: r.xyz[2] }},
+                  backgroundColor: "rgba(15, 23, 42, 0.82)",
+                  fontColor: "#fde68a",
+                  fontSize: 11,
+                  borderColor: "#f59e0b",
+                  borderThickness: 1,
+                  inFront: true
+                }});
               }}
-            );
-            if (showLabels && r.xyz) {{
-              viewer.addLabel(r.label, {{
-                position: {{ x: r.xyz[0], y: r.xyz[1], z: r.xyz[2] }},
-                backgroundColor: "rgba(15, 23, 42, 0.82)",
-                fontColor: "#fde68a",
-                fontSize: 11,
-                borderColor: "#f59e0b",
-                borderThickness: 1,
-                inFront: true
-              }});
-            }}
-          }});
+            }});
+          }}
 
-          if (showLines) {{
+          // 3. Co-crystal reference ligand
+          if (mRef) {{
+            if (state.showRef) {{
+              mRef.setStyle({{}}, {{
+                stick: {{ colorscheme: "greenCarbon", radius: 0.20, opacity: 0.85 }}
+              }});
+            }} else {{
+              mRef.setStyle({{}}, {{}});
+            }}
+          }}
+
+          // 4. Unified Interaction lines & distance labels
+          if (state.showInteractions) {{
             for (const c of contacts) {{
               const isPolar = c.ctype.indexOf("Polar") !== -1;
               const isHydro = c.ctype.indexOf("Hydrophobic") !== -1;
@@ -198,7 +311,7 @@ def render_3dmol_viewer(
                 fromCap: 1,
                 toCap: 1
               }});
-              if (showLabels && isPolar) {{
+              if (isPolar) {{
                 viewer.addLabel(c.dist.toFixed(2) + " Å", {{
                   position: {{
                     x: (c.lig_xyz[0] + c.rec_xyz[0]) / 2,
@@ -213,12 +326,57 @@ def render_3dmol_viewer(
               }}
             }}
           }}
+
+          // 5. Docking Box
+          if (box && state.showBox) {{
+            viewer.addBox({{
+              center: {{ x: box.cx, y: box.cy, z: box.cz }},
+              dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
+              color: "#f59e0b",
+              opacity: 0.16,
+              wireframe: false
+            }});
+            viewer.addBox({{
+              center: {{ x: box.cx, y: box.cy, z: box.cz }},
+              dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
+              color: "#fbbf24",
+              wireframe: true
+            }});
+          }}
+
+          viewer.render();
         }}
 
-        applyProteinStyles();
+        // Bind instant zero-reload toolbar checkboxes
+        function bindToggle(id, prop) {{
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.checked = !!state[prop];
+          el.addEventListener("change", function() {{
+            state[prop] = el.checked;
+            persistState();
+            redrawScene();
+          }});
+        }}
+        bindToggle("chk-bs", "showBallStick");
+        bindToggle("chk-prot", "showProtein");
+        bindToggle("chk-ref", "showRef");
+        bindToggle("chk-int", "showInteractions");
+        bindToggle("chk-box", "showBox");
+
+        const resetBtn = document.getElementById("btn-reset-view");
+        if (resetBtn) {{
+          resetBtn.addEventListener("click", function() {{
+            if (storageKey) {{
+              try {{ localStorage.removeItem("ds_cam_" + storageKey); }} catch (e) {{}}
+            }}
+            viewer.zoomTo(zoomTarget, 350);
+            viewer.render();
+          }});
+        }}
 
         if (enableClick) {{
-          viewer.setClickable({{ model: 0 }}, true, function(atom, v) {{
+          viewer.setClickable({{ model: 0 }}, true, function(atom) {{
             if (!atom) return;
             const key = atom.chain + ":" + atom.resi;
             const lbl = atom.chain + ":" + atom.resn + atom.resi;
@@ -232,36 +390,48 @@ def render_3dmol_viewer(
                 label: lbl,
                 xyz: [atom.x, atom.y, atom.z]
               }});
+              if (!state.showBallStick) {{
+                state.showBallStick = true;
+                const bsEl = document.getElementById("chk-bs");
+                if (bsEl) bsEl.checked = true;
+                persistState();
+              }}
               pickedInfo.textContent = "선택(Ball-and-Stick): " + lbl;
             }}
-            // Re-render protein styles (shapes from initial contact lines remain)
-            viewer.removeAllShapes();
-            if (box) {{
-              viewer.addBox({{
-                center: {{ x: box.cx, y: box.cy, z: box.cz }},
-                dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
-                color: "#f59e0b",
-                opacity: 0.16,
-                wireframe: false
-              }});
-              viewer.addBox({{
-                center: {{ x: box.cx, y: box.cy, z: box.cz }},
-                dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
-                color: "#fbbf24",
-                wireframe: true
-              }});
-            }}
-            applyProteinStyles();
-            v.render();
+            redrawScene();
           }});
         }}
 
-        viewer.zoomTo(zoomTarget, 600);
-        viewer.render();
+        redrawScene();
+
+        // Restore exact previous camera angle/zoom if available; otherwise zoom once without jarring animation
+        let restoredCam = false;
+        if (storageKey) {{
+          try {{
+            const rawCam = localStorage.getItem("ds_cam_" + storageKey);
+            if (rawCam) {{
+              const camArr = JSON.parse(rawCam);
+              if (Array.isArray(camArr) && camArr.length === 8) {{
+                viewer.setView(camArr);
+                viewer.render();
+                restoredCam = true;
+              }}
+            }}
+          }} catch (e) {{}}
+        }}
+        if (!restoredCam) {{
+          viewer.zoomTo(zoomTarget, 0);
+          viewer.render();
+          persistCamera();
+        }}
+
+        elem.addEventListener("mouseup", persistCamera);
+        elem.addEventListener("wheel", persistCamera, {{ passive: true }});
+        elem.addEventListener("touchend", persistCamera, {{ passive: true }});
       }})();
     </script>
     """
-    components.html(html, height=height + 12)
+    components.html(html, height=total_height)
 
 
 def main() -> None:
@@ -479,8 +649,13 @@ def main() -> None:
                 box=st.session_state["docking_box"],
                 ref_ligand_text=ref_text,
                 ref_format="sdf",
-                show_ball_and_stick=False,
-                show_contact_lines=False,
+                show_toolbar=False,
+                initial_show_protein=True,
+                initial_show_ball_and_stick=False,
+                initial_show_ref=True,
+                initial_show_interactions=False,
+                initial_show_box=True,
+                view_storage_key=f"prep_{rec.pdb_id}",
                 height=440,
             )
 
@@ -618,18 +793,10 @@ def main() -> None:
                     )
                     highlighted = [label_map[k] for k in chosen_labels]
 
-                opt1, opt2, opt3, opt4, opt5, opt6 = st.columns(6)
-                show_bs = opt1.checkbox("작용기 Ball-and-Stick", value=True)
-                show_protein = opt2.checkbox("단백질 구조", value=True)
-                show_ref = opt3.checkbox("원본 공결정 리간드", value=True)
-                show_lines = opt4.checkbox("상호작용 점선·거리", value=True)
-                show_labels = opt5.checkbox("잔기 라벨", value=True)
-                show_box = opt6.checkbox("Docking Box", value=False)
-
                 rec_pdb_text = Path(res.receptor_pdb_path).read_text(encoding="utf-8")
                 ref_text = (
                     Path(rec.reference_ligand_sdf_path).read_text(encoding="utf-8")
-                    if show_ref and rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
+                    if rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
                     else None
                 )
                 st.caption(
@@ -637,15 +804,18 @@ def main() -> None:
                 )
                 render_3dmol_viewer(
                     receptor_pdb_text=rec_pdb_text,
-                    box=res.box if show_box else None,
+                    box=res.box,
                     ref_ligand_text=ref_text,
                     ref_format="sdf",
                     docked_ligand_sdf=pose_sdf_text,
                     highlighted_contacts=highlighted,
-                    show_protein_cartoon=show_protein,
-                    show_ball_and_stick=show_bs,
-                    show_contact_lines=show_lines,
-                    show_residue_labels=show_labels,
+                    show_toolbar=True,
+                    initial_show_protein=True,
+                    initial_show_ball_and_stick=True,
+                    initial_show_ref=True,
+                    initial_show_interactions=True,
+                    initial_show_box=False,
+                    view_storage_key=f"dock_{rec.pdb_id}_pose{selected_rank}",
                     enable_click_toggle=True,
                     height=540,
                 )
