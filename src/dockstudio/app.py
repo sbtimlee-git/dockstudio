@@ -812,8 +812,8 @@ def main() -> None:
             st.session_state[key] = default
 
     with st.sidebar:
-        st.header("빠른 시작 (벤치마크)")
-        if st.button("🚀 1HSG 벤치마크 불러오기 (HIV-1 Protease + MK1)", use_container_width=True):
+        st.header("Example")
+        if st.button("1HSG (HIV-1 Protease / MK1)", use_container_width=True):
             st.session_state["selected_pdb_id"] = "1HSG"
             st.session_state["uploaded_pdb_path"] = None
             with st.spinner("1HSG 다운로드 및 pH 7.4 전처리 중..."):
