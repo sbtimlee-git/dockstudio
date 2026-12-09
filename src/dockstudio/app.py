@@ -34,6 +34,7 @@ def render_3dmol_viewer(
     ref_format: str = "sdf",
     docked_ligand_sdf: Optional[str] = None,
     highlighted_contacts: Optional[List[BindingContact]] = None,
+    show_protein_cartoon: bool = True,
     show_ball_and_stick: bool = True,
     show_contact_lines: bool = True,
     show_residue_labels: bool = True,
@@ -130,6 +131,7 @@ def render_3dmol_viewer(
         }}
 
         const contacts = {contacts_js};
+        const showCartoon = {json.dumps(show_protein_cartoon)};
         const showBallStick = {json.dumps(show_ball_and_stick)};
         const showLines = {json.dumps(show_contact_lines)};
         const showLabels = {json.dumps(show_residue_labels)};
@@ -151,9 +153,13 @@ def render_3dmol_viewer(
         function applyProteinStyles() {{
           viewer.removeAllLabels();
           const hasHighlights = activeResidues.size > 0;
-          viewer.setStyle({{ model: 0 }}, {{
-            cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
-          }});
+          if (showCartoon) {{
+            viewer.setStyle({{ model: 0 }}, {{
+              cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
+            }});
+          }} else {{
+            viewer.setStyle({{ model: 0 }}, {{}});
+          }}
 
           activeResidues.forEach((r) => {{
             viewer.addStyle(
@@ -573,7 +579,7 @@ def main() -> None:
                 st.dataframe(pose_df, use_container_width=True, hide_index=True)
 
                 st.divider()
-                st.subheader("🔬 3D 포즈 & 상호작용 단백질 작용기(Ball-and-Stick) 분석")
+                st.subheader("🔬 3D 포즈 분석")
 
                 vc1, vc2, vc3 = st.columns([1.2, 1.3, 2.5])
                 selected_rank = vc1.selectbox(
@@ -612,12 +618,13 @@ def main() -> None:
                     )
                     highlighted = [label_map[k] for k in chosen_labels]
 
-                opt1, opt2, opt3, opt4, opt5 = st.columns(5)
+                opt1, opt2, opt3, opt4, opt5, opt6 = st.columns(6)
                 show_bs = opt1.checkbox("작용기 Ball-and-Stick", value=True)
-                show_lines = opt2.checkbox("상호작용 점선·거리", value=True)
-                show_labels = opt3.checkbox("잔기 라벨", value=True)
-                show_ref = opt4.checkbox("공결정 리간드 비교", value=True)
-                show_box = opt5.checkbox("Docking Box", value=False)
+                show_protein = opt2.checkbox("단백질 구조", value=True)
+                show_ref = opt3.checkbox("원본 공결정 리간드", value=True)
+                show_lines = opt4.checkbox("상호작용 점선·거리", value=True)
+                show_labels = opt5.checkbox("잔기 라벨", value=True)
+                show_box = opt6.checkbox("Docking Box", value=False)
 
                 rec_pdb_text = Path(res.receptor_pdb_path).read_text(encoding="utf-8")
                 ref_text = (
@@ -635,6 +642,7 @@ def main() -> None:
                     ref_format="sdf",
                     docked_ligand_sdf=pose_sdf_text,
                     highlighted_contacts=highlighted,
+                    show_protein_cartoon=show_protein,
                     show_ball_and_stick=show_bs,
                     show_contact_lines=show_lines,
                     show_residue_labels=show_labels,
