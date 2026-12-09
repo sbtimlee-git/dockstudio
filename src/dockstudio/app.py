@@ -97,7 +97,15 @@ def render_3dmol_viewer(
         <div class="ds-toolbar">
           <div class="ds-toolbar-left">
             <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
-            <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
+            <span class="ds-prot-group">
+              <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
+              <select id="sel-prot-style" class="ds-select" title="단백질 표현 방식">
+                <option value="cartoon">Ribbon (Cartoon)</option>
+                <option value="ball_stick">Ball-and-Stick</option>
+                <option value="sphere">Space Filling</option>
+                <option value="surface">Surface</option>
+              </select>
+            </span>
             {ref_chk_html}
             <label class="ds-chk"><input type="checkbox" id="chk-int"><span>상호작용</span></label>
             {box_chk_html}
@@ -127,7 +135,33 @@ def render_3dmol_viewer(
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 18px;
+        gap: 16px;
+      }}
+      .ds-prot-group {{
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 6px 2px 8px;
+        background: rgba(30, 41, 59, 0.72);
+        border: 1px solid #334155;
+        border-radius: 7px;
+      }}
+      .ds-select {{
+        background: #0f172a;
+        color: #e2e8f0;
+        border: 1px solid #475569;
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: 12px;
+        cursor: pointer;
+        outline: none;
+      }}
+      .ds-select:hover:not(:disabled) {{
+        border-color: #94a3b8;
+      }}
+      .ds-select:disabled {{
+        opacity: 0.42;
+        cursor: not-allowed;
       }}
       .ds-chk {{
         display: inline-flex;
@@ -290,6 +324,7 @@ def render_3dmol_viewer(
         const state = {{
           showBallStick: {json.dumps(initial_show_ball_and_stick)},
           showProtein: {json.dumps(initial_show_protein)},
+          proteinStyle: "cartoon",
           showRef: {json.dumps(initial_show_ref)},
           showInteractions: {json.dumps(initial_show_interactions)},
           showBox: {json.dumps(initial_show_box)},
@@ -333,30 +368,73 @@ def render_3dmol_viewer(
           }});
         }}
 
+        let surfaceActive = false;
+
         function redrawScene() {{
           viewer.removeAllLabels();
           viewer.removeAllShapes();
 
-          // 1. Protein cartoon
+          // 1. Protein structure (Ribbon / Ball-and-Stick / Space Filling / Surface)
           const hasHighlights = state.showBallStick && activeResidues.size > 0;
+          const wantSurface = state.showProtein && state.proteinStyle === "surface";
+          if (!wantSurface && surfaceActive) {{
+            viewer.removeAllSurfaces();
+            surfaceActive = false;
+          }}
+
           if (state.showProtein) {{
-            viewer.setStyle({{ model: 0 }}, {{
-              cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
-            }});
+            if (state.proteinStyle === "cartoon") {{
+              viewer.setStyle({{ model: 0 }}, {{
+                cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
+              }});
+            }} else if (state.proteinStyle === "ball_stick") {{
+              viewer.setStyle({{ model: 0 }}, {{}});
+              viewer.setStyle(
+                {{ model: 0, predicate: function(a) {{ return a.elem !== "H"; }} }},
+                {{
+                  stick: {{ radius: 0.10, colorscheme: "default", opacity: hasHighlights ? 0.55 : 0.90 }},
+                  sphere: {{ scale: 0.20, colorscheme: "default", opacity: hasHighlights ? 0.55 : 0.90 }}
+                }}
+              );
+            }} else if (state.proteinStyle === "sphere") {{
+              viewer.setStyle({{ model: 0 }}, {{}});
+              viewer.setStyle(
+                {{ model: 0, predicate: function(a) {{ return a.elem !== "H"; }} }},
+                {{
+                  sphere: {{ scale: 1.0, colorscheme: "default", opacity: hasHighlights ? 0.52 : 0.92 }}
+                }}
+              );
+            }} else if (state.proteinStyle === "surface") {{
+              viewer.setStyle({{ model: 0 }}, {{}});
+              if (!surfaceActive) {{
+                viewer.addSurface(
+                  $3Dmol.SurfaceType.VDW,
+                  {{ opacity: 0.72, colorscheme: "whiteCarbon" }},
+                  {{ model: 0 }}
+                );
+                surfaceActive = true;
+              }}
+            }}
           }} else {{
             viewer.setStyle({{ model: 0 }}, {{}});
           }}
 
           // 2. Selected interacting protein residues (Ball-and-Stick)
           if (state.showBallStick) {{
+            const replaceResidueStyle = (
+              state.showProtein && (state.proteinStyle === "ball_stick" || state.proteinStyle === "sphere")
+            );
             activeResidues.forEach((r) => {{
-              viewer.addStyle(
-                {{ model: 0, chain: r.chain, resi: r.resi }},
-                {{
-                  stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
-                  sphere: {{ scale: 0.26, colorscheme: "orangeCarbon" }}
-                }}
-              );
+              const sel = {{ model: 0, chain: r.chain, resi: r.resi }};
+              const styleObj = {{
+                stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
+                sphere: {{ scale: 0.26, colorscheme: "orangeCarbon" }}
+              }};
+              if (replaceResidueStyle) {{
+                viewer.setStyle(sel, styleObj);
+              }} else {{
+                viewer.addStyle(sel, styleObj);
+              }}
               if (state.showInteractions && r.xyz) {{
                 viewer.addLabel(r.label, {{
                   position: {{ x: r.xyz[0], y: r.xyz[1], z: r.xyz[2] }},
@@ -435,6 +513,20 @@ def render_3dmol_viewer(
           viewer.render();
         }}
 
+        const protStyleEl = document.getElementById("sel-prot-style");
+        function syncProtStyleControl() {{
+          if (!protStyleEl) return;
+          protStyleEl.value = state.proteinStyle || "cartoon";
+          protStyleEl.disabled = !state.showProtein;
+        }}
+        if (protStyleEl) {{
+          protStyleEl.addEventListener("change", function() {{
+            state.proteinStyle = protStyleEl.value;
+            persistState();
+            redrawScene();
+          }});
+        }}
+
         // Bind instant zero-reload toolbar checkboxes
         function bindToggle(id, prop) {{
           const el = document.getElementById(id);
@@ -442,6 +534,7 @@ def render_3dmol_viewer(
           el.checked = !!state[prop];
           el.addEventListener("change", function() {{
             state[prop] = el.checked;
+            syncProtStyleControl();
             persistState();
             redrawScene();
           }});
@@ -451,6 +544,7 @@ def render_3dmol_viewer(
         bindToggle("chk-ref", "showRef");
         bindToggle("chk-int", "showInteractions");
         bindToggle("chk-box", "showBox");
+        syncProtStyleControl();
 
         const CAMERA_Z = 150.0;
         const ZOOM_MIN = 0.25;  // 25%
