@@ -37,6 +37,13 @@ from dockstudio.pdb import (
     prepare_receptor,
     search_pdb,
 )
+from dockstudio.protac import (
+    BUILTIN_LINKERS,
+    PROTACDockingPipeline,
+    TernaryDockingResult,
+    prepare_5t35_example,
+)
+from dockstudio.ui_ternary_viewer import render_ternary_3dmol_viewer
 
 WORK_ROOT = Path("runs/streamlit_workspace")
 
@@ -831,6 +838,18 @@ def main() -> None:
         ("box_version", 0),
         ("batch_summary", None),
         ("batch_smiles_text", ""),
+        ("protac_poi_label", None),
+        ("protac_poi_pdb", None),
+        ("protac_wha_label", None),
+        ("protac_wha_sdf", None),
+        ("protac_e3_label", None),
+        ("protac_e3_pdb", None),
+        ("protac_whb_label", None),
+        ("protac_whb_sdf", None),
+        ("protac_smiles_input", ""),
+        ("protac_ref_e3_pdb", None),
+        ("protac_ref_sdf", None),
+        ("protac_result", None),
     ]:
         if key not in st.session_state:
             st.session_state[key] = default
@@ -857,6 +876,23 @@ def main() -> None:
                 st.session_state["batch_summary"] = None
             st.success("1HSG 전처리 완료! [2. 전처리 & 포켓], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
 
+        if st.button("5T35 (BRD4 + VHL / MZ1 PROTAC)", use_container_width=True):
+            with st.spinner("5T35 (Holo-BRD4+JQ1 / Holo-VHL+VH032 / MZ1) 준비 중..."):
+                ex = prepare_5t35_example(WORK_ROOT / "example_5t35")
+                st.session_state["protac_poi_label"] = ex["poi_label"]
+                st.session_state["protac_poi_pdb"] = ex["poi_pdb"]
+                st.session_state["protac_wha_label"] = ex["warhead_a_label"]
+                st.session_state["protac_wha_sdf"] = ex["warhead_a_sdf"]
+                st.session_state["protac_e3_label"] = ex["e3_label"]
+                st.session_state["protac_e3_pdb"] = ex["e3_pdb"]
+                st.session_state["protac_whb_label"] = ex["warhead_b_label"]
+                st.session_state["protac_whb_sdf"] = ex["warhead_b_sdf"]
+                st.session_state["protac_smiles_input"] = ex["protac_smiles"]
+                st.session_state["protac_ref_e3_pdb"] = ex["reference_e3_pdb"]
+                st.session_state["protac_ref_sdf"] = ex["reference_protac_sdf"]
+                st.session_state["protac_result"] = None
+            st.success("5T35 PROTAC 예제 준비 완료! [5. PROTAC 삼중복합체] 탭으로 이동하세요.")
+
         st.divider()
         st.subheader("현재 세션 상태")
         sidebar_status_slot = st.empty()
@@ -866,10 +902,11 @@ def main() -> None:
         lig_state: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
         res_state: Optional[DockingResult] = st.session_state["docking_result"]
         batch_state: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
+        protac_state: Optional[TernaryDockingResult] = st.session_state["protac_result"]
         dock_status = (
             "🔄 실행 중..."
             if docking_running
-            else ("✅ 완료" if (res_state or batch_state) else "⏳ 대기")
+            else ("✅ 완료" if (res_state or batch_state or protac_state) else "⏳ 대기")
         )
         with sidebar_status_slot.container():
             st.write(f"**PDB 파일:** `{st.session_state['selected_pdb_id']}`")
@@ -879,13 +916,14 @@ def main() -> None:
 
     render_sidebar_status()
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "1. PDB 검색 / 업로드",
             "2. 구조 전처리 & 포켓/리간드",
             "3. 단일 Docking & 3D 분석",
             "4. 배치 스크리닝 (다중 분자)",
-            "5. 확장 로드맵 (PPI & MD)",
+            "5. PROTAC 삼중복합체",
+            "6. MD & 확장 로드맵",
         ]
     )
 
@@ -1699,17 +1737,328 @@ def main() -> None:
                     )
 
     # ------------------------------------------------------------------
-    # TAB 5: PPI & MD Roadmap
+    # TAB 5: PROTAC Ternary Complex Docking (Holo-POI + Holo-E3 + Linker)
     # ------------------------------------------------------------------
     with tab5:
-        st.subheader("확장 슬롯: Protein–Protein Docking (Phase 3) & OpenMM MD (Phase 4)")
+        st.subheader("🧬 PROTAC 삼중복합체 도킹 (Holo-POI + Holo-E3 + Linker)")
+        st.caption(
+            "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 제약 PPI 도킹을 수행한 뒤, "
+            "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 삼중복합체와 OpenMM MD 번들을 생성합니다."
+        )
+
+        # Section 1: Holo Unit A & Holo Unit B Inputs
+        ha_col, hb_col = st.columns(2)
+        cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
+        cur_single_rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
+        cur_single_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
+
+        with ha_col:
+            st.markdown("#### 🔵 덩어리 A — POI + Warhead A")
+            if cur_single_res is not None and cur_single_rec is not None:
+                if st.button("📥 3번 탭 단일 도킹 결과 → 덩어리 A로 가져오기", use_container_width=True, key="import_to_a"):
+                    top_sdf_path = WORK_ROOT / "protac_inputs" / f"wha_{cur_single_rec.pdb_id}.sdf"
+                    top_sdf_path.parent.mkdir(parents=True, exist_ok=True)
+                    top_sdf_path.write_text(
+                        extract_single_pose_sdf(cur_single_res.docked_sdf_path, pose_rank=1),
+                        encoding="utf-8",
+                    )
+                    st.session_state["protac_poi_label"] = st.session_state["selected_pdb_id"]
+                    st.session_state["protac_poi_pdb"] = cur_single_res.receptor_pdb_path
+                    st.session_state["protac_wha_label"] = cur_single_lig.name if cur_single_lig else "docked_warhead_A"
+                    st.session_state["protac_wha_sdf"] = str(top_sdf_path.resolve())
+                    st.session_state["protac_ref_e3_pdb"] = None
+                    st.session_state["protac_ref_sdf"] = None
+                    st.success("단일 도킹 결과를 덩어리 A(POI + Warhead A)에 반영했습니다.")
+
+            poi_up = st.file_uploader("POI 단백질 (.pdb / .cif)", type=["pdb", "cif", "mmcif"], key="up_poi_pdb")
+            if poi_up is not None:
+                p_out = WORK_ROOT / "protac_inputs" / f"poi_{re.sub(r'[^A-Za-z0-9._-]+', '_', poi_up.name)}"
+                p_out.parent.mkdir(parents=True, exist_ok=True)
+                p_out.write_bytes(poi_up.getvalue())
+                st.session_state["protac_poi_label"] = poi_up.name
+                st.session_state["protac_poi_pdb"] = str(p_out.resolve())
+
+            wha_up = st.file_uploader("결합된 Warhead A (.sdf)", type=["sdf", "mol"], key="up_wha_sdf")
+            if wha_up is not None:
+                w_out = WORK_ROOT / "protac_inputs" / f"wha_{re.sub(r'[^A-Za-z0-9._-]+', '_', wha_up.name)}"
+                w_out.parent.mkdir(parents=True, exist_ok=True)
+                w_out.write_bytes(wha_up.getvalue())
+                st.session_state["protac_wha_label"] = wha_up.name
+                st.session_state["protac_wha_sdf"] = str(w_out.resolve())
+
+            if st.session_state["protac_poi_pdb"] and st.session_state["protac_wha_sdf"]:
+                st.success(
+                    f"✅ 준비됨: `{st.session_state['protac_poi_label']}` + `{st.session_state['protac_wha_label']}`"
+                )
+            else:
+                st.info("왼쪽 사이드바 **Example → 5T35**를 누르거나 POI + Warhead A를 불러오세요.")
+
+        with hb_col:
+            st.markdown("#### 🟣 덩어리 B — E3 Ligase + Warhead B")
+            if cur_single_res is not None and cur_single_rec is not None:
+                if st.button("📥 3번 탭 단일 도킹 결과 → 덩어리 B로 가져오기", use_container_width=True, key="import_to_b"):
+                    top_sdf_path = WORK_ROOT / "protac_inputs" / f"whb_{cur_single_rec.pdb_id}.sdf"
+                    top_sdf_path.parent.mkdir(parents=True, exist_ok=True)
+                    top_sdf_path.write_text(
+                        extract_single_pose_sdf(cur_single_res.docked_sdf_path, pose_rank=1),
+                        encoding="utf-8",
+                    )
+                    st.session_state["protac_e3_label"] = st.session_state["selected_pdb_id"]
+                    st.session_state["protac_e3_pdb"] = cur_single_res.receptor_pdb_path
+                    st.session_state["protac_whb_label"] = cur_single_lig.name if cur_single_lig else "docked_warhead_B"
+                    st.session_state["protac_whb_sdf"] = str(top_sdf_path.resolve())
+                    st.session_state["protac_ref_e3_pdb"] = None
+                    st.session_state["protac_ref_sdf"] = None
+                    st.success("단일 도킹 결과를 덩어리 B(E3 + Warhead B)에 반영했습니다.")
+
+            e3_up = st.file_uploader("E3 Ligase 단백질 (.pdb / .cif)", type=["pdb", "cif", "mmcif"], key="up_e3_pdb")
+            if e3_up is not None:
+                e_out = WORK_ROOT / "protac_inputs" / f"e3_{re.sub(r'[^A-Za-z0-9._-]+', '_', e3_up.name)}"
+                e_out.parent.mkdir(parents=True, exist_ok=True)
+                e_out.write_bytes(e3_up.getvalue())
+                st.session_state["protac_e3_label"] = e3_up.name
+                st.session_state["protac_e3_pdb"] = str(e_out.resolve())
+
+            whb_up = st.file_uploader("결합된 Warhead B (.sdf)", type=["sdf", "mol"], key="up_whb_sdf")
+            if whb_up is not None:
+                wb_out = WORK_ROOT / "protac_inputs" / f"whb_{re.sub(r'[^A-Za-z0-9._-]+', '_', whb_up.name)}"
+                wb_out.parent.mkdir(parents=True, exist_ok=True)
+                wb_out.write_bytes(whb_up.getvalue())
+                st.session_state["protac_whb_label"] = whb_up.name
+                st.session_state["protac_whb_sdf"] = str(wb_out.resolve())
+
+            if st.session_state["protac_e3_pdb"] and st.session_state["protac_whb_sdf"]:
+                st.success(
+                    f"✅ 준비됨: `{st.session_state['protac_e3_label']}` + `{st.session_state['protac_whb_label']}`"
+                )
+            else:
+                st.info("왼쪽 사이드바 **Example → 5T35**를 누르거나 E3 + Warhead B를 불러오세요.")
+
+        st.divider()
+        st.markdown("#### 🔗 링커 연결 설정 (PROTAC 구성)")
+        protac_mode = st.radio(
+            "PROTAC 정의 방식",
+            options=["전체 PROTAC SMILES 직접 입력 (Warhead 자동 매핑)", "내장 링커 선택 (Warhead A + 링커 + Warhead B 자동 결합)"],
+            horizontal=True,
+            key="protac_def_mode",
+        )
+
+        chosen_protac_smiles: Optional[str] = None
+        chosen_linker_smiles: Optional[str] = None
+        default_span = (5.0, 14.0)
+
+        if protac_mode.startswith("전체"):
+            smi_in = st.text_input(
+                "전체 PROTAC SMILES",
+                value=st.session_state["protac_smiles_input"],
+                placeholder="Warhead A – Linker – Warhead B가 모두 연결된 전체 PROTAC SMILES 입력",
+            )
+            st.session_state["protac_smiles_input"] = smi_in
+            chosen_protac_smiles = smi_in.strip() or None
+        else:
+            lk_c1, lk_c2 = st.columns([2, 2.5])
+            preset_names = [f"{p.name} ({p.min_span_a:.0f}~{p.max_span_a:.0f} Å) — {p.description}" for p in BUILTIN_LINKERS] + [
+                "커스텀 링커 SMILES 직접 입력 ([*:1]...[*:2])"
+            ]
+            sel_lk_idx = lk_c1.selectbox("링커 선택", options=list(range(len(preset_names))), format_func=lambda i: preset_names[i], index=2)
+            if sel_lk_idx < len(BUILTIN_LINKERS):
+                preset = BUILTIN_LINKERS[sel_lk_idx]
+                chosen_linker_smiles = lk_c2.text_input("선택된 링커 SMILES", value=preset.smiles, disabled=True)
+                default_span = (preset.min_span_a, preset.max_span_a)
+            else:
+                chosen_linker_smiles = lk_c2.text_input(
+                    "커스텀 링커 SMILES ([*:1], [*:2] 포함)",
+                    value="[*:1]CCOCCOCCOCC(=O)[*:2]",
+                ).strip() or None
+
+        pc1, pc2, pc3, pc4 = st.columns([1.8, 1.4, 1.2, 1.0])
+        span_range = pc1.slider(
+            "출구 원자 거리 범위 (Å)",
+            min_value=3.5,
+            max_value=22.0,
+            value=(float(default_span[0]), float(default_span[1])),
+            step=0.5,
+            key="protac_span",
+        )
+        n_ppi_samples = pc2.slider("Holo-PPI 샘플 수", min_value=2000, max_value=16000, value=6000, step=1000, key="protac_samples")
+        n_ppi_clusters = pc3.slider("링커 피팅 클러스터", min_value=5, max_value=20, value=10, step=1, key="protac_clusters")
+        protac_seed = pc4.number_input("Seed", min_value=1, max_value=99999, value=42, key="protac_seed")
+
+        ready_holo = all(
+            st.session_state[k] and Path(st.session_state[k]).exists()
+            for k in ("protac_poi_pdb", "protac_wha_sdf", "protac_e3_pdb", "protac_whb_sdf")
+        ) and bool(chosen_protac_smiles or chosen_linker_smiles)
+
+        pbtn_col, pprog_col = st.columns([1.3, 2.7], vertical_alignment="center")
+        run_protac_clicked = pbtn_col.button(
+            "🚀 PROTAC 삼중복합체 도킹 실행",
+            type="primary",
+            use_container_width=True,
+            disabled=not ready_holo,
+        )
+        protac_prog_slot = pprog_col.empty()
+
+        if run_protac_clicked and ready_holo:
+            render_sidebar_status(docking_running=True)
+            p_bar = protac_prog_slot.progress(0.0, text="PROTAC 삼중복합체 도킹 초기화 중...")
+
+            def _on_protac_prog(frac: float, msg: str) -> None:
+                p_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
+
+            try:
+                pipeline = PROTACDockingPipeline()
+                t_res = pipeline.run(
+                    poi_pdb=st.session_state["protac_poi_pdb"],
+                    warhead_a_sdf=st.session_state["protac_wha_sdf"],
+                    e3_pdb=st.session_state["protac_e3_pdb"],
+                    warhead_b_sdf=st.session_state["protac_whb_sdf"],
+                    output_dir=WORK_ROOT / "protac_ternary_runs",
+                    protac_smiles=chosen_protac_smiles,
+                    linker_smiles=chosen_linker_smiles,
+                    min_linker_dist_a=float(span_range[0]),
+                    max_linker_dist_a=float(span_range[1]),
+                    n_ppi_samples=int(n_ppi_samples),
+                    n_ppi_clusters=int(n_ppi_clusters),
+                    n_output_poses=min(10, int(n_ppi_clusters)),
+                    n_linker_confs=6,
+                    seed=int(protac_seed),
+                    reference_e3_pdb=st.session_state["protac_ref_e3_pdb"],
+                    reference_protac_sdf=st.session_state["protac_ref_sdf"],
+                    progress_callback=_on_protac_prog,
+                )
+                st.session_state["protac_result"] = t_res
+                render_sidebar_status(docking_running=False)
+                st.success(f"PROTAC 삼중복합체 도킹 완료! ({len(t_res.poses)}개 후보, {t_res.elapsed_seconds:.1f}초 소요)")
+            except Exception as exc:
+                render_sidebar_status(docking_running=False)
+                protac_prog_slot.empty()
+                st.error(f"PROTAC 도킹 중 오류 발생: {exc}")
+        else:
+            prev_t: Optional[TernaryDockingResult] = st.session_state["protac_result"]
+            if prev_t is not None:
+                protac_prog_slot.progress(
+                    1.0, text=f"최근 삼중복합체 도킹 완료 ({len(prev_t.poses)}개 후보, {prev_t.elapsed_seconds:.1f}s)"
+                )
+            else:
+                protac_prog_slot.caption("덩어리 A·B와 링커(또는 PROTAC SMILES)를 준비한 뒤 실행 버튼을 누르세요.")
+
+        t_res: Optional[TernaryDockingResult] = st.session_state["protac_result"]
+        if t_res is not None and t_res.poses:
+            st.divider()
+            top_t = t_res.poses[0]
+            tm1, tm2, tm3, tm4 = st.columns(4)
+            tm1.metric("Top-1 Ternary Score", f"{top_t.ternary_score:.2f}")
+            tm2.metric("Top-1 PPI Score", f"{top_t.ppi_metrics.ppi_score:.2f}")
+            tm3.metric("링커 변형 에너지 (ΔE)", f"{top_t.linker_strain_kcal_mol:.1f} kcal/mol")
+            tm4.metric("링커 충돌 / 근사 BSA", f"{top_t.linker_clashes} / {top_t.ppi_metrics.approx_bsa_a2:.0f} Å²")
+
+            t_rows = []
+            for p in t_res.poses:
+                m = p.ppi_metrics
+                row = {
+                    "Rank": p.rank,
+                    "Ternary Score": p.ternary_score,
+                    "PPI Score": m.ppi_score,
+                    "염다리": m.salt_bridge_count,
+                    "수소결합": m.hbond_count,
+                    "소수성": m.hydrophobic_contact_count,
+                    "근사 BSA (Å²)": m.approx_bsa_a2,
+                    "링커 ΔE (kcal/mol)": p.linker_strain_kcal_mol,
+                    "링커 충돌": p.linker_clashes,
+                    "WH-A/B RMSD (Å)": f"{p.warhead_a_rmsd_a:.2f} / {p.warhead_b_rmsd_a:.2f}",
+                    "출구 거리 (Å)": m.exit_distance_a,
+                }
+                if p.l_rmsd_a is not None:
+                    row["E3 L-RMSD (Å)"] = p.l_rmsd_a
+                t_rows.append(row)
+            st.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.subheader("🔬 3D 삼중복합체 포즈 분석")
+            sel_t_idx = st.selectbox(
+                "3D로 확인할 삼중복합체 포즈 선택",
+                options=list(range(len(t_res.poses))),
+                format_func=lambda i: (
+                    f"Rank #{t_res.poses[i].rank} — Ternary {t_res.poses[i].ternary_score:.2f} "
+                    f"(PPI {t_res.poses[i].ppi_metrics.ppi_score:.2f}, 염다리 {t_res.poses[i].ppi_metrics.salt_bridge_count}, "
+                    f"링커 ΔE {t_res.poses[i].linker_strain_kcal_mol:.1f} kcal/mol)"
+                ),
+            )
+            sel_t = t_res.poses[sel_t_idx]
+            st.caption(
+                "파란색(Chain A): POI | 보라색(Chain B): E3 Ligase | 하늘색: 연결된 PROTAC | "
+                "주황색: POI–E3 인터페이스 작용기 | 분홍 점선: 염다리 | 노란 점선: 수소결합 후보"
+            )
+            if sel_t.complex_pdb_path and sel_t.protac_sdf_path:
+                render_ternary_3dmol_viewer(
+                    complex_pdb_text=Path(sel_t.complex_pdb_path).read_text(encoding="utf-8"),
+                    protac_sdf_text=Path(sel_t.protac_sdf_path).read_text(encoding="utf-8"),
+                    ppi_contacts=sel_t.ppi_metrics.contacts,
+                    view_storage_key=f"ternary_rank{sel_t.rank}_{len(t_res.poses)}",
+                    height=560,
+                )
+
+                if sel_t.ppi_metrics.contacts:
+                    with st.expander(
+                        f"🔗 POI–E3 de novo PPI 인터페이스 상호작용 ({len(sel_t.ppi_metrics.contacts)}쌍)",
+                        expanded=True,
+                    ):
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "POI (Chain A)": f"A:{c.resname_a}{c.resseq_a} ({c.atom_a})",
+                                        "E3 (Chain B)": f"B:{c.resname_b}{c.resseq_b} ({c.atom_b})",
+                                        "Distance (Å)": c.distance_a,
+                                        "Interaction": c.interaction_type,
+                                    }
+                                    for c in sel_t.ppi_metrics.contacts[:25]
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+
+                tdl1, tdl2, tdl3 = st.columns(3)
+                tdl1.download_button(
+                    f"📥 Rank #{sel_t.rank} 단백질 복합체 (.pdb)",
+                    data=Path(sel_t.complex_pdb_path).read_bytes(),
+                    file_name=f"protac_ternary_rank{sel_t.rank}_complex.pdb",
+                    mime="chemical/x-pdb",
+                    use_container_width=True,
+                )
+                tdl2.download_button(
+                    f"📥 Rank #{sel_t.rank} PROTAC 3D (.sdf)",
+                    data=Path(sel_t.protac_sdf_path).read_bytes(),
+                    file_name=f"protac_ternary_rank{sel_t.rank}_ligand.sdf",
+                    mime="chemical/x-mdl-sdfile",
+                    use_container_width=True,
+                )
+                t_md_zip = build_md_export_bundle(
+                    sel_t.complex_pdb_path, sel_t.protac_sdf_path, pose_rank=1
+                )
+                tdl3.download_button(
+                    f"📦 Rank #{sel_t.rank} → OpenMM 삼중복합체 MD 번들 (.zip)",
+                    data=t_md_zip,
+                    file_name=f"protac_ternary_rank{sel_t.rank}_openmm_md.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
+
+    # ------------------------------------------------------------------
+    # TAB 6: MD & Roadmap
+    # ------------------------------------------------------------------
+    with tab6:
+        st.subheader("OpenMM MD 확장 가이드 & 로드맵")
         st.markdown(
             """
-- **Protein–Protein Docking (`src/dockstudio/docking/ppi_stub.py`)**:
-  - `DockingEngine` 추상 인터페이스에 **Boltz-2 (AI Co-folding)** 또는 **HADDOCK3 / LightDock** 백엔드를 추가하는 구조로 설계되어 있습니다.
-  - 현재 생성된 `receptor_pH7.4.pdb`를 그대로 재사용합니다.
-- **OpenMM MD Simulation (`src/dockstudio/md/export.py`)**:
-  - 도킹 결과가 결합 차수·형식 전하가 보존된 `.sdf`로 저장되므로, 3·4번 탭에서 다운로드한 `.zip` 번들을 GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에 올려 `python run_openmm_md.py`만 실행하면 바로 MD를 돌릴 수 있습니다.
+- **저분자 & PROTAC 삼중복합체 OpenMM MD 연동 (`src/dockstudio/md/export.py`)**:
+  - 3번(단일 도킹), 4번(배치 스크리닝), 5번(PROTAC 삼중복합체) 탭에서 내려받은 `.zip` 번들에는
+    **전처리된 단백질 복합체(`receptor_prepared.pdb`) + 결합 차수·전하가 보존된 리간드/PROTAC(`ligand_pose.sdf`) + `run_openmm_md.py`**가 모두 들어 있습니다.
+  - GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에서 압축을 풀고 `python run_openmm_md.py`를 실행하면 AMBER ff14SB + OpenFF Sage + TIP3P 용매화로 바로 MD 시뮬레이션을 시작할 수 있습니다.
+- **다음 확장 예정 (Phase 4)**:
+  - Google Colab 원클릭 실행 노트북(`.ipynb`) 번들 자동 포함
+  - MD 결과 궤적(`.pdb` + `.dcd`) 업로드 시 RMSD / RMSF 그래프 및 수소결합 유지율(%) 분석 탭
             """
         )
         with st.expander("자동 생성되는 OpenMM + OpenFF MD 스크립트 미리보기 (`run_openmm_md.py`)"):
