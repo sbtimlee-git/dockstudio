@@ -829,13 +829,24 @@ def main() -> None:
 
         st.divider()
         st.subheader("현재 세션 상태")
-        st.write(f"**선택 PDB:** `{st.session_state['selected_pdb_id']}`")
+        sidebar_status_slot = st.empty()
+
+    def render_sidebar_status(docking_running: bool = False) -> None:
         rec_state: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         lig_state: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
         res_state: Optional[DockingResult] = st.session_state["docking_result"]
-        st.write(f"**수용체 전처리:** {'✅ 완료' if rec_state else '⏳ 대기'}")
-        st.write(f"**리간드 전처리:** {'✅ 완료' if lig_state else '⏳ 대기'}")
-        st.write(f"**도킹 결과:** {'✅ 완료' if res_state else '⏳ 대기'}")
+        dock_status = (
+            "🔄 실행 중..."
+            if docking_running
+            else ("✅ 완료" if res_state else "⏳ 대기")
+        )
+        with sidebar_status_slot.container():
+            st.write(f"**PDB 파일:** `{st.session_state['selected_pdb_id']}`")
+            st.write(f"**단백질 전처리:** {'✅ 완료' if rec_state else '⏳ 대기'}")
+            st.write(f"**리간드 전처리:** {'✅ 완료' if lig_state else '⏳ 대기'}")
+            st.write(f"**도킹 결과:** {dock_status}")
+
+    render_sidebar_status()
 
     tab1, tab2, tab3, tab4 = st.tabs(
         [
@@ -892,6 +903,7 @@ def main() -> None:
             )
             if st.button("이 PDB 선택하기"):
                 st.session_state["selected_pdb_id"] = chosen
+                render_sidebar_status()
                 st.success(f"`{chosen}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
         else:
             st.info("검색어를 입력하고 검색 버튼을 누르거나, 왼쪽 사이드바에서 **1HSG 벤치마크**를 바로 불러오세요.")
@@ -919,6 +931,7 @@ def main() -> None:
                 st.session_state["selected_pdb_id"] = rec.pdb_id
                 st.session_state["prepared_receptor"] = rec
                 st.session_state["docking_result"] = None
+            render_sidebar_status()
             st.success(f"`{rec.pdb_id}` 전처리 완료 ({rec.backend})")
 
         rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
@@ -972,6 +985,7 @@ def main() -> None:
                             output_dir=WORK_ROOT / rec.pdb_id,
                         )
                         st.session_state["prepared_ligand"] = lig
+                    render_sidebar_status()
                     st.success(f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, Charge: {lig.net_charge})")
             else:
                 uploaded = st.file_uploader("SDF 파일 업로드", type=["sdf", "mol"])
@@ -985,6 +999,7 @@ def main() -> None:
                             output_dir=WORK_ROOT / rec.pdb_id,
                         )
                         st.session_state["prepared_ligand"] = lig
+                    render_sidebar_status()
                     st.success(f"리간드 `{lig.name}` 준비 완료!")
 
             st.divider()
@@ -1043,6 +1058,7 @@ def main() -> None:
             progress_slot = prog_col.empty()
 
             if run_clicked:
+                render_sidebar_status(docking_running=True)
                 progress_bar = progress_slot.progress(0.0, text="도킹 초기화 중...")
 
                 def _on_progress(frac: float, message: str) -> None:
@@ -1057,8 +1073,10 @@ def main() -> None:
                             output_dir=WORK_ROOT / rec.pdb_id,
                         )
                         st.session_state["prepared_ligand"] = lig
+                        render_sidebar_status(docking_running=True)
                     else:
                         progress_slot.empty()
+                        render_sidebar_status(docking_running=False)
                         st.error("리간드를 먼저 준비해 주세요.")
                         st.stop()
 
@@ -1076,6 +1094,7 @@ def main() -> None:
                     progress_callback=_on_progress,
                 )
                 st.session_state["docking_result"] = result
+                render_sidebar_status(docking_running=False)
                 st.success(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
             else:
                 prev_res: Optional[DockingResult] = st.session_state["docking_result"]
