@@ -13,11 +13,30 @@ import streamlit.components.v1 as components
 
 from dockstudio.analysis import BindingContact, find_binding_contacts
 from dockstudio.core.models import DockingBox, DockingResult, PreparedLigand, PreparedReceptor
-from dockstudio.docking import VinaDockingEngine
-from dockstudio.ligand import prepare_ligand_from_sdf, prepare_ligand_from_smiles
+from dockstudio.docking import (
+    BatchCandidateInput,
+    BatchDockingSummary,
+    VinaDockingEngine,
+    parse_csv_candidates,
+    parse_sdf_candidates,
+    parse_smiles_text,
+    run_batch_docking,
+)
+from dockstudio.ligand import (
+    compute_ligand_properties,
+    mol_to_png_data_uri,
+    prepare_ligand_from_sdf,
+    prepare_ligand_from_smiles,
+)
 from dockstudio.md import build_md_export_bundle, extract_single_pose_sdf
 from dockstudio.md.export import OPENMM_MD_TEMPLATE
-from dockstudio.pdb import inspect_pdb_ligands, prepare_receptor, search_pdb
+from dockstudio.pdb import (
+    DetectedPocket,
+    detect_binding_pockets,
+    inspect_pdb_ligands,
+    prepare_receptor,
+    search_pdb,
+)
 
 WORK_ROOT = Path("runs/streamlit_workspace")
 
@@ -807,6 +826,11 @@ def main() -> None:
         ("prepared_receptor", None),
         ("prepared_ligand", None),
         ("docking_result", None),
+        ("detected_pockets", []),
+        ("docking_box", None),
+        ("box_version", 0),
+        ("batch_summary", None),
+        ("batch_smiles_text", ""),
     ]:
         if key not in st.session_state:
             st.session_state[key] = default
@@ -827,7 +851,11 @@ def main() -> None:
                 st.session_state["prepared_receptor"] = rec
                 st.session_state["prepared_ligand"] = None
                 st.session_state["docking_result"] = None
-            st.success("1HSG 전처리 완료! [2. 전처리 & 포켓] 또는 [3. 도킹 실행] 탭으로 이동하세요.")
+                st.session_state["detected_pockets"] = []
+                st.session_state["docking_box"] = rec.suggested_box
+                st.session_state["box_version"] += 1
+                st.session_state["batch_summary"] = None
+            st.success("1HSG 전처리 완료! [2. 전처리 & 포켓], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
 
         st.divider()
         st.subheader("현재 세션 상태")
@@ -837,10 +865,11 @@ def main() -> None:
         rec_state: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         lig_state: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
         res_state: Optional[DockingResult] = st.session_state["docking_result"]
+        batch_state: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
         dock_status = (
             "🔄 실행 중..."
             if docking_running
-            else ("✅ 완료" if res_state else "⏳ 대기")
+            else ("✅ 완료" if (res_state or batch_state) else "⏳ 대기")
         )
         with sidebar_status_slot.container():
             st.write(f"**PDB 파일:** `{st.session_state['selected_pdb_id']}`")
@@ -850,12 +879,13 @@ def main() -> None:
 
     render_sidebar_status()
 
-    tab1, tab2, tab3, tab4 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
             "1. PDB 검색 / 업로드",
             "2. 구조 전처리 & 포켓/리간드",
-            "3. Docking 실행 & 3D 분석",
-            "4. 확장 로드맵 (PPI & MD)",
+            "3. 단일 Docking & 3D 분석",
+            "4. 배치 스크리닝 (다중 분자)",
+            "5. 확장 로드맵 (PPI & MD)",
         ]
     )
 
@@ -967,8 +997,12 @@ def main() -> None:
                     st.session_state["prepared_receptor"] = rec
                     st.session_state["prepared_ligand"] = None
                     st.session_state["docking_result"] = None
+                    st.session_state["detected_pockets"] = []
+                    st.session_state["docking_box"] = rec.suggested_box
+                    st.session_state["box_version"] += 1
+                    st.session_state["batch_summary"] = None
                 render_sidebar_status()
-                st.success(f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리] 또는 [3. 도킹 실행] 탭으로 이동하세요.")
+                st.success(f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
 
     # ------------------------------------------------------------------
     # TAB 2: Receptor Prep, Ligand Input & Docking Box
@@ -1025,6 +1059,10 @@ def main() -> None:
                 st.session_state["selected_pdb_id"] = display_label
                 st.session_state["prepared_receptor"] = rec
                 st.session_state["docking_result"] = None
+                st.session_state["detected_pockets"] = []
+                st.session_state["docking_box"] = rec.suggested_box
+                st.session_state["box_version"] += 1
+                st.session_state["batch_summary"] = None
             render_sidebar_status()
             st.success(f"`{display_label}` 전처리 완료 ({rec.backend})")
 
@@ -1051,10 +1089,16 @@ def main() -> None:
 
             st.divider()
             st.subheader("리간드 입력 (디자인한 분자 또는 공결정 Redocking)")
-            lig_mode = st.radio(
+            lm_c1, lm_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
+            lig_mode = lm_c1.radio(
                 "리간드 입력 방식",
                 options=["SMILES 직접 입력 (또는 공결정 SMILES)", "SDF 파일 업로드"],
                 horizontal=True,
+            )
+            apply_ph = lm_c2.checkbox(
+                f"pH {rec.ph:.1f} 자동 이온화 (Dimorphite-DL)",
+                value=True,
+                help="카복실산(-COO⁻), 지방족 아민(-NH₃⁺) 등 생리적 pH 전하 상태를 자동 반영합니다.",
             )
             default_smiles = (
                 rec.selected_ligand.smiles
@@ -1072,15 +1116,19 @@ def main() -> None:
                 smiles_in = lc1.text_input("리간드 SMILES", value=default_smiles)
                 lig_name_in = lc2.text_input("리간드 이름", value=default_lig_name)
                 if st.button("🧪 3D Conformer 생성 & PDBQT 준비"):
-                    with st.spinner("RDKit ETKDGv3 + MMFF94s + Meeko 변환 중..."):
+                    with st.spinner("pH 이온화 + RDKit ETKDGv3 + MMFF94s + Meeko 변환 중..."):
                         lig = prepare_ligand_from_smiles(
                             smiles=smiles_in,
                             name=lig_name_in,
                             output_dir=WORK_ROOT / rec.pdb_id,
+                            ph=rec.ph,
+                            apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
                     render_sidebar_status()
-                    st.success(f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, Charge: {lig.net_charge})")
+                    st.success(
+                        f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, Net Charge: {lig.net_charge:+d})"
+                    )
             else:
                 uploaded = st.file_uploader("SDF 파일 업로드", type=["sdf", "mol"])
                 if uploaded is not None and st.button("🧪 업로드 SDF 준비"):
@@ -1091,18 +1139,82 @@ def main() -> None:
                         lig = prepare_ligand_from_sdf(
                             sdf_path=tmp_sdf,
                             output_dir=WORK_ROOT / rec.pdb_id,
+                            ph=rec.ph,
+                            apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
                     render_sidebar_status()
-                    st.success(f"리간드 `{lig.name}` 준비 완료!")
+                    st.success(f"리간드 `{lig.name}` 준비 완료 (Net Charge: {lig.net_charge:+d})")
+
+            cur_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
+            if cur_lig is not None:
+                props = compute_ligand_properties(cur_lig.smiles)
+                if props is not None:
+                    pm1, pm2, pm3, pm4, pm5 = st.columns(5)
+                    pm1.metric("순전하 (pH)", f"{props.net_charge:+d}")
+                    pm2.metric("MW", f"{props.mw:.1f}")
+                    pm3.metric("cLogP", f"{props.clogp:.2f}")
+                    pm4.metric("TPSA", f"{props.tpsa:.1f} Å²")
+                    pm5.metric("Lipinski Ro5", "✅ Pass" if props.lipinski_pass else f"⚠️ 위반 {props.lipinski_violations}")
+                if cur_lig.ph_protonated and cur_lig.input_smiles and cur_lig.smiles != cur_lig.input_smiles:
+                    st.caption(f"이온화 반영 SMILES (pH {cur_lig.ph:.1f}): `{cur_lig.smiles}`")
 
             st.divider()
-            st.subheader("결합 부위(Docking Box) 미리보기")
+            st.subheader("결합 부위(Docking Box) 설정 & Apo 포켓 자동 탐지")
+
+            pk_c1, pk_c2 = st.columns([1.8, 3.2], vertical_alignment="center")
+            if pk_c1.button("🔎 결합 포켓 자동 탐지 (Apo 지원)", use_container_width=True):
+                with st.spinner("단백질 기하학적 공동(LIGSITE PSP) 탐색 중..."):
+                    detected_pockets = detect_binding_pockets(rec.receptor_pdb_path, top_n=5)
+                    st.session_state["detected_pockets"] = detected_pockets
+                if detected_pockets:
+                    st.success(f"상위 결합 포켓 {len(detected_pockets)}개를 탐지했습니다!")
+                else:
+                    st.warning("뚜렷한 매몰 포켓을 찾지 못했습니다. 좌표를 직접 지정해 주세요.")
+            pk_c2.caption(
+                "공결정 리간드가 없는 Apo 단백질(AlphaFold 예측 구조 등)에서도 결합 가능성이 높은 포켓을 자동 탐색합니다."
+            )
+
+            pockets: List[DetectedPocket] = st.session_state["detected_pockets"]
+            if pockets:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Pocket": f"#{p.rank}",
+                                "Center (X, Y, Z)": f"({p.center[0]:.2f}, {p.center[1]:.2f}, {p.center[2]:.2f})",
+                                "부피 (Å³)": p.volume_a3,
+                                "매몰도 (/7)": p.buriedness,
+                                "Score": p.score,
+                                "주요 포켓 잔기": ", ".join(p.lining_residues[:8]),
+                            }
+                            for p in pockets
+                        ]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                ap1, ap2 = st.columns([2, 1.5], vertical_alignment="bottom")
+                chosen_pk_idx = ap1.selectbox(
+                    "Docking Box에 적용할 탐지 포켓 선택",
+                    options=list(range(len(pockets))),
+                    format_func=lambda i: (
+                        f"Pocket #{pockets[i].rank} — Score {pockets[i].score:.0f}, "
+                        f"부피 {pockets[i].volume_a3:.0f} Å³ ({', '.join(pockets[i].lining_residues[:4])})"
+                    ),
+                )
+                if ap2.button("✅ 선택한 포켓을 Docking Box에 적용", type="primary", use_container_width=True):
+                    st.session_state["docking_box"] = pockets[chosen_pk_idx].to_docking_box()
+                    st.session_state["box_version"] += 1
+                    st.rerun()
+
+            active_box: DockingBox = st.session_state["docking_box"] or rec.suggested_box
+            bv = st.session_state["box_version"]
             bc1, bc2, bc3, bc4 = st.columns(4)
-            cx = bc1.number_input("Center X (Å)", value=float(rec.suggested_box.center[0]), step=0.5)
-            cy = bc2.number_input("Center Y (Å)", value=float(rec.suggested_box.center[1]), step=0.5)
-            cz = bc3.number_input("Center Z (Å)", value=float(rec.suggested_box.center[2]), step=0.5)
-            box_sz = bc4.slider("Box Size (Å)", min_value=12.0, max_value=36.0, value=float(rec.suggested_box.size[0]), step=1.0)
+            cx = bc1.number_input("Center X (Å)", value=float(active_box.center[0]), step=0.5, key=f"bx_{bv}")
+            cy = bc2.number_input("Center Y (Å)", value=float(active_box.center[1]), step=0.5, key=f"by_{bv}")
+            cz = bc3.number_input("Center Z (Å)", value=float(active_box.center[2]), step=0.5, key=f"bz_{bv}")
+            box_sz = bc4.slider("Box Size (Å)", min_value=12.0, max_value=36.0, value=float(active_box.size[0]), step=1.0, key=f"bsz_{bv}")
             st.session_state["docking_box"] = DockingBox(center=(cx, cy, cz), size=(box_sz, box_sz, box_sz))
 
             rec_pdb_text = Path(rec.receptor_pdb_path).read_text(encoding="utf-8")
@@ -1338,9 +1450,258 @@ def main() -> None:
                 )
 
     # ------------------------------------------------------------------
-    # TAB 4: PPI & MD Roadmap
+    # TAB 4: Multi-Ligand Batch Virtual Screening
     # ------------------------------------------------------------------
     with tab4:
+        st.subheader("🧪 다중 리간드 배치 스크리닝 (Batch Docking)")
+        rec = st.session_state["prepared_receptor"]
+        if rec is None:
+            st.warning("먼저 [2. 구조 전처리 & 포켓/리간드] 탭(또는 왼쪽 Example)에서 단백질을 전처리하세요.")
+        else:
+            batch_box: DockingBox = st.session_state["docking_box"] or rec.suggested_box
+            st.caption(
+                f"대상 단백질: **`{st.session_state['selected_pdb_id']}`** (pH {rec.ph:.1f}) · "
+                f"Docking Box 중심: `({batch_box.center[0]:.2f}, {batch_box.center[1]:.2f}, {batch_box.center[2]:.2f})` · "
+                f"크기: `{batch_box.size[0]:.1f} Å`"
+            )
+
+            in_mode = st.radio(
+                "후보 분자 입력 방식",
+                options=["SMILES 목록 직접 입력", "CSV 파일 업로드", "다중 SDF 파일 업로드"],
+                horizontal=True,
+                key="batch_input_mode",
+            )
+
+            candidates: List[BatchCandidateInput] = []
+            if in_mode == "SMILES 목록 직접 입력":
+                ex_c1, ex_c2 = st.columns([1.8, 3.2], vertical_alignment="center")
+                if ex_c1.button("📋 예시 분자 4종 채우기 (1HSG 테스트용)", use_container_width=True):
+                    st.session_state["batch_smiles_text"] = "\n".join(
+                        [
+                            "Indinavir_MK1,CC(C)(C)NC(=O)[C@@H]1C[N@@](CC[N@]1C[C@H](C[C@@H](Cc2ccccc2)C(=O)N[C@H]3c4ccccc4C[C@H]3O)O)Cc5cccnc5",
+                            "Ibuprofen,CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+                            "Caffeine,Cn1cnc2c1c(=O)n(C)c(=O)n2C",
+                            "Aspirin,CC(=O)Oc1ccccc1C(=O)O",
+                        ]
+                    )
+                ex_c2.caption("한 줄에 하나씩 `이름,SMILES` 또는 `SMILES`만 입력하세요. (`#`으로 시작하는 줄은 무시)")
+
+                smiles_text = st.text_area(
+                    "후보 분자 SMILES 목록",
+                    value=st.session_state["batch_smiles_text"],
+                    height=150,
+                    placeholder="Compound_A,CC(=O)Oc1ccccc1C(=O)O\nCompound_B,CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+                )
+                st.session_state["batch_smiles_text"] = smiles_text
+                candidates = parse_smiles_text(smiles_text)
+            elif in_mode == "CSV 파일 업로드":
+                csv_up = st.file_uploader("후보 분자 CSV 업로드", type=["csv"], key="batch_csv_up")
+                if csv_up is not None:
+                    raw_csv = csv_up.getvalue()
+                    preview_cands, cols = parse_csv_candidates(raw_csv)
+                    if cols:
+                        cc1, cc2 = st.columns(2)
+                        default_smi_i = next(
+                            (i for i, c in enumerate(cols) if "smiles" in c.lower() or c.lower() == "smi"),
+                            len(cols) - 1,
+                        )
+                        smi_col = cc1.selectbox("SMILES 컬럼", options=cols, index=default_smi_i)
+                        name_opts = ["(자동 번호)"] + [c for c in cols if c != smi_col]
+                        default_name_i = next(
+                            (i for i, c in enumerate(name_opts) if any(k in c.lower() for k in ("name", "id", "compound"))),
+                            0,
+                        )
+                        name_col_sel = cc2.selectbox("이름/ID 컬럼", options=name_opts, index=default_name_i)
+                        candidates, _ = parse_csv_candidates(
+                            raw_csv,
+                            smiles_col=smi_col,
+                            name_col=None if name_col_sel == "(자동 번호)" else name_col_sel,
+                        )
+            else:
+                sdf_up = st.file_uploader("다중 분자 SDF 업로드", type=["sdf"], key="batch_sdf_up")
+                if sdf_up is not None:
+                    candidates = parse_sdf_candidates(sdf_up.getvalue())
+
+            if candidates:
+                st.info(f"인식된 후보 분자: **{len(candidates)}개** ({', '.join(c.name for c in candidates[:6])}{' ...' if len(candidates) > 6 else ''})")
+
+            bo1, bo2, bo3, bo4 = st.columns([1.4, 1.4, 1.2, 1.0], vertical_alignment="center")
+            batch_exh = bo1.slider("Exhaustiveness (배치 권장: 4~8)", min_value=2, max_value=16, value=4, step=2, key="batch_exh")
+            batch_poses = bo2.slider("분자당 포즈 수", min_value=1, max_value=9, value=3, key="batch_poses")
+            batch_seed = bo3.number_input("Random Seed", min_value=1, max_value=99999, value=42, key="batch_seed")
+            batch_ph_ion = bo4.checkbox(f"pH {rec.ph:.1f} 이온화", value=True, key="batch_ph_ion")
+
+            bb_col, bp_col = st.columns([1.2, 2.8], vertical_alignment="center")
+            run_batch_clicked = bb_col.button(
+                "🚀 배치 도킹 실행",
+                type="primary",
+                use_container_width=True,
+                disabled=(len(candidates) == 0),
+            )
+            batch_prog_slot = bp_col.empty()
+
+            if run_batch_clicked and candidates:
+                render_sidebar_status(docking_running=True)
+                batch_bar = batch_prog_slot.progress(0.0, text=f"배치 도킹 시작 ({len(candidates)}개 분자)...")
+
+                def _on_batch_progress(frac: float, msg: str) -> None:
+                    batch_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
+
+                summary = run_batch_docking(
+                    receptor=rec,
+                    candidates=candidates,
+                    box=batch_box,
+                    output_dir=WORK_ROOT / rec.pdb_id / "batch_docking",
+                    ph=rec.ph,
+                    apply_ph_protonation=batch_ph_ion,
+                    exhaustiveness=int(batch_exh),
+                    n_poses=int(batch_poses),
+                    seed=int(batch_seed),
+                    progress_callback=_on_batch_progress,
+                )
+                st.session_state["batch_summary"] = summary
+                render_sidebar_status(docking_running=False)
+                ok_cnt = sum(1 for it in summary.items if it.status == "ok")
+                st.success(f"배치 스크리닝 완료! ({ok_cnt}/{len(summary.items)}개 성공, {summary.total_elapsed_seconds:.1f}초 소요)")
+            else:
+                prev_batch: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
+                if prev_batch is not None:
+                    batch_prog_slot.progress(
+                        1.0, text=f"최근 배치 도킹 완료 ({len(prev_batch.items)}개, {prev_batch.total_elapsed_seconds:.1f}s)"
+                    )
+                else:
+                    batch_prog_slot.caption("후보 분자를 입력한 뒤 실행 버튼을 누르면 분자별 실시간 진행률이 표시됩니다.")
+
+            summary: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
+            if summary is not None and summary.items:
+                st.divider()
+                st.subheader("📊 배치 스크리닝 랭킹 & 분자 물성 비교")
+
+                table_rows = []
+                csv_rows = []
+                for idx, it in enumerate(summary.items, start=1):
+                    p = it.properties
+                    img_uri = (
+                        mol_to_png_data_uri(it.ionized_smiles or it.input_smiles)
+                        if it.status == "ok"
+                        else ""
+                    )
+                    row_common = {
+                        "Rank": idx if it.status == "ok" else None,
+                        "이름": it.name,
+                        "ΔG (kcal/mol)": it.top1_affinity_kcal_mol,
+                        "LE (-ΔG/HA)": it.ligand_efficiency,
+                        "전하": p.net_charge if p else None,
+                        "MW": p.mw if p else None,
+                        "cLogP": p.clogp if p else None,
+                        "TPSA (Å²)": p.tpsa if p else None,
+                        "HBD/HBA": f"{p.hbd}/{p.hba}" if p else "",
+                        "RotB": p.rotatable_bonds if p else None,
+                        "Lipinski": ("✅ Pass" if p.lipinski_pass else f"⚠️ 위반 {p.lipinski_violations}") if p else "",
+                        "상태": "OK" if it.status == "ok" else f"Error: {it.error_message}",
+                    }
+                    table_rows.append({"2D 구조": img_uri, **row_common})
+                    csv_rows.append(
+                        {
+                            **row_common,
+                            "Input SMILES": it.input_smiles,
+                            "Ionized SMILES": it.ionized_smiles or "",
+                        }
+                    )
+
+                st.dataframe(
+                    pd.DataFrame(table_rows),
+                    use_container_width=True,
+                    hide_index=True,
+                    row_height=76,
+                    column_config={
+                        "2D 구조": st.column_config.ImageColumn("2D 구조", width="small"),
+                        "ΔG (kcal/mol)": st.column_config.NumberColumn(format="%.3f"),
+                        "LE (-ΔG/HA)": st.column_config.NumberColumn(format="%.3f"),
+                    },
+                )
+
+                bdl1, bdl2 = st.columns(2)
+                csv_bytes = pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8-sig")
+                bdl1.download_button(
+                    "📥 랭킹·물성 결과 다운로드 (.csv)",
+                    data=csv_bytes,
+                    file_name=f"{rec.pdb_id.lower()}_batch_screening.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+                if summary.combined_sdf_path and Path(summary.combined_sdf_path).exists():
+                    bdl2.download_button(
+                        "📥 전체 Top-1 포즈 통합 다운로드 (.sdf)",
+                        data=Path(summary.combined_sdf_path).read_bytes(),
+                        file_name=f"{rec.pdb_id.lower()}_batch_top_poses.sdf",
+                        mime="chemical/x-mdl-sdfile",
+                        use_container_width=True,
+                    )
+
+                ok_items = [it for it in summary.items if it.status == "ok" and it.docking_result]
+                if ok_items:
+                    st.divider()
+                    st.subheader("🔬 선택 후보 3D 포즈 분석")
+                    bv1, bv2 = st.columns([2.2, 1.5])
+                    chosen_hit_idx = bv1.selectbox(
+                        "3D로 확인할 후보 분자 선택",
+                        options=list(range(len(ok_items))),
+                        format_func=lambda i: (
+                            f"#{i + 1} {ok_items[i].name} (ΔG = {ok_items[i].top1_affinity_kcal_mol:.2f} kcal/mol, "
+                            f"LE = {ok_items[i].ligand_efficiency})"
+                        ),
+                    )
+                    hit_cutoff = bv2.slider(
+                        "상호작용 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2, key="batch_cutoff"
+                    )
+                    chosen_hit = ok_items[chosen_hit_idx]
+                    assert chosen_hit.docking_result is not None
+
+                    hit_pose_sdf = extract_single_pose_sdf(chosen_hit.docking_result.docked_sdf_path, pose_rank=1)
+                    hit_contacts = find_binding_contacts(rec.receptor_pdb_path, hit_pose_sdf, cutoff_a=float(hit_cutoff))
+                    polar_hit = [c for c in hit_contacts if "Polar" in c.contact_type]
+                    hit_highlighted = polar_hit if polar_hit else hit_contacts[:6]
+
+                    rec_pdb_text = Path(rec.receptor_pdb_path).read_text(encoding="utf-8")
+                    ref_text = (
+                        Path(rec.reference_ligand_sdf_path).read_text(encoding="utf-8")
+                        if rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
+                        else None
+                    )
+                    render_3dmol_viewer(
+                        receptor_pdb_text=rec_pdb_text,
+                        box=chosen_hit.docking_result.box,
+                        ref_ligand_text=ref_text,
+                        ref_format="sdf",
+                        docked_ligand_sdf=hit_pose_sdf,
+                        highlighted_contacts=hit_highlighted,
+                        show_toolbar=True,
+                        initial_show_protein=True,
+                        initial_show_ball_and_stick=True,
+                        initial_show_ref=bool(ref_text),
+                        initial_show_interactions=True,
+                        initial_show_box=False,
+                        view_storage_key=f"batch_{rec.pdb_id}_{chosen_hit.name}",
+                        enable_click_toggle=True,
+                        height=520,
+                    )
+
+                    hit_md_zip = build_md_export_bundle(
+                        rec.receptor_pdb_path, chosen_hit.docking_result.docked_sdf_path, pose_rank=1
+                    )
+                    st.download_button(
+                        f"📦 `{chosen_hit.name}` Pose #1 → OpenMM MD 확장 번들 다운로드 (.zip)",
+                        data=hit_md_zip,
+                        file_name=f"{rec.pdb_id.lower()}_{chosen_hit.name}_openmm_md.zip",
+                        mime="application/zip",
+                        use_container_width=True,
+                    )
+
+    # ------------------------------------------------------------------
+    # TAB 5: PPI & MD Roadmap
+    # ------------------------------------------------------------------
+    with tab5:
         st.subheader("확장 슬롯: Protein–Protein Docking (Phase 3) & OpenMM MD (Phase 4)")
         st.markdown(
             """
@@ -1348,7 +1709,7 @@ def main() -> None:
   - `DockingEngine` 추상 인터페이스에 **Boltz-2 (AI Co-folding)** 또는 **HADDOCK3 / LightDock** 백엔드를 추가하는 구조로 설계되어 있습니다.
   - 현재 생성된 `receptor_pH7.4.pdb`를 그대로 재사용합니다.
 - **OpenMM MD Simulation (`src/dockstudio/md/export.py`)**:
-  - 도킹 결과가 결합 차수·형식 전하가 보존된 `.sdf`로 저장되므로, 3번 탭에서 다운로드한 `.zip` 번들을 GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에 올려 `python run_openmm_md.py`만 실행하면 바로 MD를 돌릴 수 있습니다.
+  - 도킹 결과가 결합 차수·형식 전하가 보존된 `.sdf`로 저장되므로, 3·4번 탭에서 다운로드한 `.zip` 번들을 GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에 올려 `python run_openmm_md.py`만 실행하면 바로 MD를 돌릴 수 있습니다.
             """
         )
         with st.expander("자동 생성되는 OpenMM + OpenFF MD 스크립트 미리보기 (`run_openmm_md.py`)"):

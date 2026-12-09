@@ -50,10 +50,13 @@ class PreparedReceptor(BaseModel):
 class PreparedLigand(BaseModel):
     name: str
     smiles: str
+    input_smiles: Optional[str] = None
     sdf_path: str
     pdbqt_path: str
     num_heavy_atoms: int
     net_charge: int = 0
+    ph: float = 7.4
+    ph_protonated: bool = False
 
 
 class DockingPose(BaseModel):
