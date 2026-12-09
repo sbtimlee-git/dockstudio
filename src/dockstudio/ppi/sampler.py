@@ -157,11 +157,11 @@ class PPIDockingEngine:
                 if scored is not None:
                     raw_hits.append((scored[0], R, t))
         else:
-            # Unconstrained surface-contact PPI sampling (supports Apo-Apo, Holo-Apo Molecular Glue, and Holo-Holo)
+            # Unconstrained surface-contact PPI sampling treating each (protein +/- ligand) as one unified rigid unit
             c_a = prot_a.center
             c_b = prot_b.center
-            rel_a = prot_a.coords - c_a
-            rel_b = prot_b.coords - c_b
+            rel_a = prot_a.unit_coords - c_a
+            rel_b = prot_b.unit_coords - c_b
 
             for k in range(n_samples):
                 if progress_callback and k % 250 == 0:

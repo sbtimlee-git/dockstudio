@@ -50,16 +50,26 @@ class ProteinStructure:
     pdb_lines: List[str]          # All ATOM lines (including H if present) for clean export
     tree: cKDTree
     ca_tree: cKDTree
-    warhead_coords: Optional[np.ndarray] = None  # (W, 3) heavy atoms of bound warhead (Holo unit)
+    warhead_coords: Optional[np.ndarray] = None  # (W, 3) heavy atoms of bound ligand (Holo unit)
     warhead_tree: Optional[cKDTree] = None
+    warhead_is_polar: Optional[np.ndarray] = None
+    warhead_is_hydrophobic: Optional[np.ndarray] = None
+
+    @property
+    def unit_coords(self) -> np.ndarray:
+        """Combined heavy-atom coordinates treating protein + bound ligand as one rigid lump."""
+        if self.warhead_coords is not None and len(self.warhead_coords) > 0:
+            return np.vstack([self.coords, self.warhead_coords])
+        return self.coords
 
     @property
     def center(self) -> np.ndarray:
-        return self.coords.mean(axis=0)
+        return self.unit_coords.mean(axis=0)
 
     @property
     def radius_of_gyration(self) -> float:
-        diff = self.coords - self.center
+        pts = self.unit_coords
+        diff = pts - pts.mean(axis=0)
         return float(np.sqrt(np.mean(np.sum(diff * diff, axis=1))))
 
 
@@ -110,16 +120,35 @@ def extract_chain_pdb(
     return out_path
 
 
-def _load_sdf_heavy_coords(sdf_path: str | Path) -> Optional[np.ndarray]:
+def _load_sdf_heavy_atoms(
+    sdf_path: str | Path,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
     from rdkit import Chem
 
     suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=True)
     mol = next((m for m in suppl if m is not None), None)
     if mol is None or mol.GetNumConformers() == 0:
-        return None
+        return None, None, None
     conf = mol.GetConformer()
-    pts = [list(conf.GetAtomPosition(i)) for i in range(mol.GetNumAtoms())]
-    return np.asarray(pts, dtype=float) if pts else None
+    pts: List[List[float]] = []
+    pol: List[bool] = []
+    hyd: List[bool] = []
+    for i in range(mol.GetNumAtoms()):
+        atom = mol.GetAtomWithIdx(i)
+        sym = atom.GetSymbol().upper()
+        if sym == "H":
+            continue
+        p = conf.GetAtomPosition(i)
+        pts.append([p.x, p.y, p.z])
+        pol.append(sym in ("N", "O"))
+        hyd.append(sym in ("C", "S", "F", "CL", "BR", "I"))
+    if not pts:
+        return None, None, None
+    return (
+        np.asarray(pts, dtype=float),
+        np.asarray(pol, dtype=bool),
+        np.asarray(hyd, dtype=bool),
+    )
 
 
 def load_protein_structure(
@@ -128,7 +157,7 @@ def load_protein_structure(
     name: Optional[str] = None,
     warhead_sdf: Optional[str | Path] = None,
 ) -> ProteinStructure:
-    """Load heavy-atom geometry and chemical interaction flags from a PDB/mmCIF (and optional bound warhead SDF)."""
+    """Load heavy-atom geometry and chemical interaction flags from a PDB/mmCIF (and optional bound ligand SDF)."""
     path = Path(pdb_path)
     wanted = {c.strip().upper() for c in chains} if chains else None
     raw_lines = _read_pdb_lines(path)
@@ -198,7 +227,7 @@ def load_protein_structure(
 
     coords_arr = np.asarray(coords, dtype=float)
     ca_arr = np.asarray(ca_coords, dtype=float) if ca_coords else coords_arr[::8]
-    wh_coords = _load_sdf_heavy_coords(warhead_sdf) if warhead_sdf else None
+    wh_coords, wh_pol, wh_hyd = _load_sdf_heavy_atoms(warhead_sdf) if warhead_sdf else (None, None, None)
     wh_tree = cKDTree(wh_coords) if wh_coords is not None and len(wh_coords) > 0 else None
 
     return ProteinStructure(
@@ -219,6 +248,8 @@ def load_protein_structure(
         ca_tree=cKDTree(ca_arr),
         warhead_coords=wh_coords,
         warhead_tree=wh_tree,
+        warhead_is_polar=wh_pol,
+        warhead_is_hydrophobic=wh_hyd,
     )
 
 
@@ -231,6 +262,63 @@ def apply_rigid_transform(
     return points @ rot_matrix.T + translation
 
 
+def _score_cross_ligand_contacts(
+    lig_coords: np.ndarray,
+    lig_pol: np.ndarray,
+    lig_hyd: np.ndarray,
+    target_tree: cKDTree,
+    target_coords: np.ndarray,
+    target_pol: np.ndarray,
+    target_hyd: np.ndarray,
+) -> Tuple[float, int]:
+    """Score favorable polar/hydrophobic/vdW contacts and soft clashes between a bound ligand and partner atoms."""
+    if len(lig_coords) == 0:
+        return 0.0, 0
+    d_near, _ = target_tree.query(lig_coords, k=1, distance_upper_bound=4.5)
+    active_lig = np.nonzero(np.isfinite(d_near))[0]
+    if len(active_lig) == 0:
+        return 0.0, 0
+
+    nbr_lists = target_tree.query_ball_point(lig_coords[active_lig], r=4.5)
+    score = 0.0
+    for local_i, l_idx in enumerate(active_lig):
+        nbrs = nbr_lists[local_i]
+        if not nbrs:
+            continue
+        nbr_arr = np.asarray(nbrs, dtype=int)
+        diff = target_coords[nbr_arr] - lig_coords[l_idx]
+        dists = np.sqrt(np.sum(diff * diff, axis=1))
+
+        # Soft steric clashes (2.2 <= d < 2.9 A for non-polar pairs)
+        soft_mask = (dists >= 2.2) & (dists < 2.9)
+        if np.any(soft_mask):
+            is_hb_pair = lig_pol[l_idx] & target_pol[nbr_arr[soft_mask]]
+            non_hb_soft = dists[soft_mask][~is_hb_pair]
+            if len(non_hb_soft):
+                ov = 2.9 - non_hb_soft
+                score += float(np.sum(3.0 * ov * ov))
+
+        good_mask = dists >= 2.4
+        if not np.any(good_mask):
+            continue
+        good_nbrs = nbr_arr[good_mask]
+        good_d = dists[good_mask]
+
+        if lig_pol[l_idx]:
+            hb = target_pol[good_nbrs] & (good_d <= 3.5)
+            if np.any(hb):
+                score -= 1.35 * int(np.sum(hb))
+        if lig_hyd[l_idx]:
+            hc = target_hyd[good_nbrs] & (good_d >= 3.2)
+            if np.any(hc):
+                score -= 0.32 * int(np.sum(hc))
+        sc = good_d >= 3.0
+        if np.any(sc):
+            score -= 0.08 * int(np.sum(sc))
+
+    return score, len(active_lig)
+
+
 def fast_score_ppi_pose(
     prot_a: ProteinStructure,
     prot_b: ProteinStructure,
@@ -239,19 +327,20 @@ def fast_score_ppi_pose(
     constraint: Optional[ExitVectorConstraint] = None,
     max_severe_clashes: int = 8,
 ) -> Optional[Tuple[float, int, float]]:
-    """Ultra-fast coarse-to-fine Holo-Holo PPI scorer for sampling loops.
+    """Ultra-fast coarse-to-fine unified-unit (Apo/Holo) PPI scorer for sampling loops.
 
-    Returns (ppi_score, severe_clash_count, approx_bsa) or None if rejected by coarse C-alpha or warhead clash filter.
+    Treats each (protein +/- bound ligand) symmetrically as one rigid lump, evaluating
+    protein-protein, ligand-protein, and ligand-ligand steric clashes and favorable contacts.
     """
     # Stage 1: Coarse C-alpha backbone filter (< 0.05 ms)
     ca_b = apply_rigid_transform(prot_b.ca_coords, rot_matrix, translation)
     ca_dists, _ = prot_a.ca_tree.query(ca_b, k=1)
-    if float(np.min(ca_dists)) > 11.5:
-        return None  # Proteins do not touch
+    if float(np.min(ca_dists)) > 12.5:
+        return None  # Units do not touch
     if int(np.sum(ca_dists < 3.6)) > 2:
         return None  # Backbone interpenetration
 
-    # Stage 1b: Holo-Holo warhead steric clash filter (prevents protein crushing bound warheads!)
+    # Stage 1b: Bound-ligand steric clash filter (prevents either unit crushing bound ligands!)
     wh_b_t: Optional[np.ndarray] = None
     if prot_b.warhead_coords is not None and len(prot_b.warhead_coords) > 0:
         wh_b_t = apply_rigid_transform(prot_b.warhead_coords, rot_matrix, translation)
@@ -269,13 +358,71 @@ def fast_score_ppi_pose(
         d_wha_pb, _ = prot_a.warhead_tree.query(coords_b, k=1)
         if int(np.sum(d_wha_pb < 2.2)) > 1:
             return None
+
     # Pre-filter B atoms whose nearest A atom is <= 4.5 A
     d_near, _ = prot_a.tree.query(coords_b, k=1, distance_upper_bound=4.5)
     active_b = np.nonzero(np.isfinite(d_near))[0]
-    if len(active_b) < 6:
+
+    # Cross-unit ligand interactions (Ligand A <-> Protein B, Ligand B <-> Protein A, Ligand A <-> Ligand B)
+    cross_lig_e = 0.0
+    cross_lig_atoms = 0
+    if (
+        prot_a.warhead_coords is not None
+        and prot_a.warhead_is_polar is not None
+        and prot_a.warhead_is_hydrophobic is not None
+    ):
+        b_tree = cKDTree(coords_b)
+        e_la_pb, n_la_pb = _score_cross_ligand_contacts(
+            prot_a.warhead_coords,
+            prot_a.warhead_is_polar,
+            prot_a.warhead_is_hydrophobic,
+            b_tree,
+            coords_b,
+            prot_b.is_polar,
+            prot_b.is_hydrophobic,
+        )
+        cross_lig_e += e_la_pb
+        cross_lig_atoms += n_la_pb
+
+    if (
+        wh_b_t is not None
+        and prot_b.warhead_is_polar is not None
+        and prot_b.warhead_is_hydrophobic is not None
+    ):
+        e_lb_pa, n_lb_pa = _score_cross_ligand_contacts(
+            wh_b_t,
+            prot_b.warhead_is_polar,
+            prot_b.warhead_is_hydrophobic,
+            prot_a.tree,
+            prot_a.coords,
+            prot_a.is_polar,
+            prot_a.is_hydrophobic,
+        )
+        cross_lig_e += e_lb_pa
+        cross_lig_atoms += n_lb_pa
+
+        if (
+            prot_a.warhead_tree is not None
+            and prot_a.warhead_coords is not None
+            and prot_a.warhead_is_polar is not None
+            and prot_a.warhead_is_hydrophobic is not None
+        ):
+            e_la_lb, n_la_lb = _score_cross_ligand_contacts(
+                wh_b_t,
+                prot_b.warhead_is_polar,
+                prot_b.warhead_is_hydrophobic,
+                prot_a.warhead_tree,
+                prot_a.warhead_coords,
+                prot_a.warhead_is_polar,
+                prot_a.warhead_is_hydrophobic,
+            )
+            cross_lig_e += e_la_lb
+            cross_lig_atoms += n_la_lb
+
+    if len(active_b) + cross_lig_atoms < 6:
         return None  # Too few surface contacts to form a meaningful PPI
 
-    neighbor_lists = prot_a.tree.query_ball_point(coords_b[active_b], r=4.5)
+    neighbor_lists = prot_a.tree.query_ball_point(coords_b[active_b], r=4.5) if len(active_b) else []
 
     severe_clashes = 0
     soft_clash_pen = 0.0
@@ -365,8 +512,8 @@ def fast_score_ppi_pose(
             linker_term += 0.15 * (exit_d - constraint.preferred_linker_dist_a) ** 2
 
     # Calibrated BSA proxy (~11 A^2 per unique buried heavy interface atom across both sides)
-    approx_bsa = round(11.0 * (len(active_b) + len(interface_a_atoms)), 1)
-    total_score = round(salt_e + hbond_e + hydro_e + vdw_e + soft_clash_pen + linker_term, 3)
+    approx_bsa = round(11.0 * (len(active_b) + len(interface_a_atoms) + cross_lig_atoms), 1)
+    total_score = round(salt_e + hbond_e + hydro_e + vdw_e + cross_lig_e + soft_clash_pen + linker_term, 3)
     return total_score, severe_clashes, approx_bsa
 
 

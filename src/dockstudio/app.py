@@ -988,7 +988,7 @@ NAV_ITEMS = [
     ("tab2", "2. 구조 전처리 & 포켓/리간드"),
     ("tab3", "3. 단일 Docking & 3D 분석"),
     ("tab4", "4. 배치 스크리닝 (다중 분자)"),
-    ("tab5", "5. PPI 분석 (Glue / 일반)"),
+    ("tab5", "5. PPI 분석"),
     ("tab6", "6. PROTAC 삼중복합체"),
     ("tab7", "7. MD & 확장 로드맵"),
 ]
@@ -1945,128 +1945,181 @@ def main() -> None:
                     )
 
     # ------------------------------------------------------------------
-    # TAB 5: General & Molecular Glue PPI Analysis (Ligands Optional, No Exit Vector)
+    # TAB 5: Unified-Unit PPI Analysis (Apo/Holo Symmetric, Any Combination)
     # ------------------------------------------------------------------
     elif active_page == "tab5":
-        st.subheader("🤝 PPI 분석 (일반 단백질–단백질 / Molecular Glue 대응)")
+        st.subheader("🤝 PPI 분석")
         st.caption(
-            "리간드 출구 지정 없이 두 단백질(Apo–Apo, Holo–Apo [Molecular Glue], Holo–Holo)의 표면 결합 배치를 탐색하고, "
-            "**단백질 간** 및 **각 리간드–단백질 간** 상호작용을 분리해 분석합니다."
+            "**리간드 docking된 구조 한 단백질로 사용 가능** — 단백질 A·B 각각 리간드가 없어도(Apo) 있더라도(Holo) "
+            "하나의 덩어리로 인식해 4가지 조합(Apo–Apo, Holo A–Apo B, Apo A–Holo B, Holo A–Holo B) 모두 동일하게 PPI 분석을 수행합니다."
         )
 
         cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
         cur_single_rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         cur_single_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
 
+        def _render_ppi_unit_card(side: str, title: str) -> None:
+            side_u = side.upper()
+            k_lbl = f"ppi_{side}_label"
+            k_pdb = f"ppi_{side}_pdb"
+            k_llbl = f"ppi_{side}_lig_label"
+            k_lsdf = f"ppi_{side}_lig_sdf"
+            k_up_pid = f"ppi_last_up_{side}_pid"
+            k_up_lid = f"ppi_last_up_{side}_lid"
+
+            st.markdown(title)
+
+            # Symmetric import from Tab 2/3 (safe isolated copies so A and B never overwrite each other)
+            if cur_single_rec is not None:
+                if cur_single_res is not None and cur_single_res.poses:
+                    pose_opts = [p.rank for p in cur_single_res.poses]
+                    sel_imp_rank = st.selectbox(
+                        f"가져올 도킹 포즈 (3번 탭 → 덩어리 {side_u})",
+                        options=pose_opts,
+                        index=0,
+                        format_func=lambda r: f"Pose #{r}",
+                        key=f"ppi_imp_pose_{side}",
+                    )
+                    ic1, ic2 = st.columns(2)
+                    if ic1.button(
+                        f"📥 단백질+리간드 → 덩어리 {side_u} (Holo)",
+                        use_container_width=True,
+                        key=f"ppi_import_holo_{side}",
+                    ):
+                        in_dir = WORK_ROOT / "ppi_inputs"
+                        in_dir.mkdir(parents=True, exist_ok=True)
+                        p_dst = in_dir / f"unit{side_u}_receptor.pdb"
+                        p_dst.write_bytes(Path(cur_single_rec.receptor_pdb_path).read_bytes())
+                        l_dst = in_dir / f"unit{side_u}_ligand.sdf"
+                        l_dst.write_text(
+                            extract_single_pose_sdf(cur_single_res.docked_sdf_path, int(sel_imp_rank)),
+                            encoding="utf-8",
+                        )
+                        st.session_state[k_lbl] = st.session_state["selected_pdb_id"]
+                        st.session_state[k_pdb] = str(p_dst.resolve())
+                        lig_base = cur_single_lig.name if cur_single_lig else f"docked_lig_{side_u}"
+                        st.session_state[k_llbl] = f"{lig_base} (Pose #{sel_imp_rank})"
+                        st.session_state[k_lsdf] = str(l_dst.resolve())
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+                    if ic2.button(
+                        f"📥 단백질만 → 덩어리 {side_u} (Apo)",
+                        use_container_width=True,
+                        key=f"ppi_import_apo_{side}",
+                    ):
+                        in_dir = WORK_ROOT / "ppi_inputs"
+                        in_dir.mkdir(parents=True, exist_ok=True)
+                        p_dst = in_dir / f"unit{side_u}_receptor.pdb"
+                        p_dst.write_bytes(Path(cur_single_rec.receptor_pdb_path).read_bytes())
+                        st.session_state[k_lbl] = st.session_state["selected_pdb_id"]
+                        st.session_state[k_pdb] = str(p_dst.resolve())
+                        st.session_state[k_llbl] = None
+                        st.session_state[k_lsdf] = None
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+                else:
+                    if st.button(
+                        f"📥 현재 전처리 단백질 → 덩어리 {side_u} (Apo)",
+                        use_container_width=True,
+                        key=f"ppi_import_apo_only_{side}",
+                    ):
+                        in_dir = WORK_ROOT / "ppi_inputs"
+                        in_dir.mkdir(parents=True, exist_ok=True)
+                        p_dst = in_dir / f"unit{side_u}_receptor.pdb"
+                        p_dst.write_bytes(Path(cur_single_rec.receptor_pdb_path).read_bytes())
+                        st.session_state[k_lbl] = st.session_state["selected_pdb_id"]
+                        st.session_state[k_pdb] = str(p_dst.resolve())
+                        st.session_state[k_llbl] = None
+                        st.session_state[k_lsdf] = None
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+
+            up_p = st.file_uploader(
+                f"단백질 {side_u} (.pdb / .cif, 필수)",
+                type=["pdb", "cif", "mmcif"],
+                key=f"ppi_up_{side}",
+            )
+            if up_p is not None and up_p.file_id != st.session_state.get(k_up_pid):
+                p_out = WORK_ROOT / "ppi_inputs" / f"unit{side_u}_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_p.name)}"
+                p_out.parent.mkdir(parents=True, exist_ok=True)
+                p_out.write_bytes(up_p.getvalue())
+                st.session_state[k_up_pid] = up_p.file_id
+                st.session_state[k_lbl] = up_p.name
+                st.session_state[k_pdb] = str(p_out.resolve())
+                st.session_state["ppi_result"] = None
+
+            up_l = st.file_uploader(
+                f"결합 리간드 {side_u} (.sdf / .mol, 선택)",
+                type=["sdf", "mol"],
+                key=f"ppi_up_l{side}",
+            )
+            if up_l is not None and up_l.file_id != st.session_state.get(k_up_lid):
+                l_out = WORK_ROOT / "ppi_inputs" / f"lig{side_u}_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_l.name)}"
+                l_out.parent.mkdir(parents=True, exist_ok=True)
+                l_out.write_bytes(up_l.getvalue())
+                st.session_state[k_up_lid] = up_l.file_id
+                st.session_state[k_llbl] = up_l.name
+                st.session_state[k_lsdf] = str(l_out.resolve())
+                st.session_state["ppi_result"] = None
+
+            # Status + symmetric clear buttons
+            if st.session_state[k_pdb]:
+                if st.session_state[k_lsdf]:
+                    st.success(f"✅ 덩어리 {side_u} (Holo): `{st.session_state[k_lbl]}` + `{st.session_state[k_llbl]}`")
+                    bc1, bc2 = st.columns(2)
+                    if bc1.button(f"🗑️ 리간드 {side_u} 제거 (Apo)", key=f"ppi_clear_l{side}", use_container_width=True):
+                        st.session_state[k_lsdf] = None
+                        st.session_state[k_llbl] = None
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+                    if bc2.button(f"🗑️ 덩어리 {side_u} 초기화", key=f"ppi_clear_all_{side}", use_container_width=True):
+                        st.session_state[k_pdb] = None
+                        st.session_state[k_lbl] = None
+                        st.session_state[k_lsdf] = None
+                        st.session_state[k_llbl] = None
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+                else:
+                    st.success(f"✅ 덩어리 {side_u} (Apo): `{st.session_state[k_lbl]}`")
+                    if st.button(f"🗑️ 덩어리 {side_u} 초기화", key=f"ppi_clear_all_{side}", use_container_width=True):
+                        st.session_state[k_pdb] = None
+                        st.session_state[k_lbl] = None
+                        st.session_state["ppi_result"] = None
+                        st.rerun()
+            else:
+                st.info(f"단백질 {side_u}를 업로드하거나 2·3번 탭 결과 / 왼쪽 **Example**에서 불러오세요.")
+
         pa_col, pb_col = st.columns(2)
         with pa_col:
-            st.markdown("#### 🔵 단백질 A (고정)")
-            if cur_single_rec is not None:
-                if st.button("📥 현재 전처리/도킹 결과 → 단백질 A로 가져오기", use_container_width=True, key="ppi_import_a"):
-                    st.session_state["ppi_a_label"] = st.session_state["selected_pdb_id"]
-                    st.session_state["ppi_a_pdb"] = cur_single_rec.receptor_pdb_path
-                    if cur_single_res is not None:
-                        p_sdf = WORK_ROOT / "ppi_inputs" / f"ligA_{cur_single_rec.pdb_id}.sdf"
-                        p_sdf.parent.mkdir(parents=True, exist_ok=True)
-                        p_sdf.write_text(extract_single_pose_sdf(cur_single_res.docked_sdf_path, 1), encoding="utf-8")
-                        st.session_state["ppi_a_lig_label"] = cur_single_lig.name if cur_single_lig else "docked_lig_A"
-                        st.session_state["ppi_a_lig_sdf"] = str(p_sdf.resolve())
-                    else:
-                        st.session_state["ppi_a_lig_label"] = None
-                        st.session_state["ppi_a_lig_sdf"] = None
-                    st.success("단백질 A에 반영했습니다.")
-
-            up_pa = st.file_uploader("단백질 A (.pdb / .cif, 필수)", type=["pdb", "cif", "mmcif"], key="ppi_up_a")
-            if up_pa is not None:
-                p_out = WORK_ROOT / "ppi_inputs" / f"protA_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_pa.name)}"
-                p_out.parent.mkdir(parents=True, exist_ok=True)
-                p_out.write_bytes(up_pa.getvalue())
-                st.session_state["ppi_a_label"] = up_pa.name
-                st.session_state["ppi_a_pdb"] = str(p_out.resolve())
-
-            up_la = st.file_uploader("리간드 A / Molecular Glue (.sdf, 선택)", type=["sdf", "mol"], key="ppi_up_la")
-            if up_la is not None:
-                l_out = WORK_ROOT / "ppi_inputs" / f"ligA_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_la.name)}"
-                l_out.parent.mkdir(parents=True, exist_ok=True)
-                l_out.write_bytes(up_la.getvalue())
-                st.session_state["ppi_a_lig_label"] = up_la.name
-                st.session_state["ppi_a_lig_sdf"] = str(l_out.resolve())
-
-            if st.session_state["ppi_a_lig_sdf"]:
-                if st.button("🗑️ 리간드 A 제거 (Apo로 전환)", key="ppi_clear_la"):
-                    st.session_state["ppi_a_lig_sdf"] = None
-                    st.session_state["ppi_a_lig_label"] = None
-                    st.rerun()
-
-            if st.session_state["ppi_a_pdb"]:
-                lig_a_txt = f" + `{st.session_state['ppi_a_lig_label']}`" if st.session_state["ppi_a_lig_sdf"] else " (Apo)"
-                st.success(f"✅ 단백질 A: `{st.session_state['ppi_a_label']}`{lig_a_txt}")
-            else:
-                st.info("단백질 A를 업로드하거나 왼쪽 사이드바 **Example → 5T35**를 불러오세요.")
-
+            _render_ppi_unit_card("a", "#### 🔵 덩어리 A (고정)")
         with pb_col:
-            st.markdown("#### 🟣 단백질 B (탐색 대상)")
-            if cur_single_rec is not None:
-                if st.button("📥 현재 전처리/도킹 결과 → 단백질 B로 가져오기", use_container_width=True, key="ppi_import_b"):
-                    st.session_state["ppi_b_label"] = st.session_state["selected_pdb_id"]
-                    st.session_state["ppi_b_pdb"] = cur_single_rec.receptor_pdb_path
-                    if cur_single_res is not None:
-                        p_sdf = WORK_ROOT / "ppi_inputs" / f"ligB_{cur_single_rec.pdb_id}.sdf"
-                        p_sdf.parent.mkdir(parents=True, exist_ok=True)
-                        p_sdf.write_text(extract_single_pose_sdf(cur_single_res.docked_sdf_path, 1), encoding="utf-8")
-                        st.session_state["ppi_b_lig_label"] = cur_single_lig.name if cur_single_lig else "docked_lig_B"
-                        st.session_state["ppi_b_lig_sdf"] = str(p_sdf.resolve())
-                    else:
-                        st.session_state["ppi_b_lig_label"] = None
-                        st.session_state["ppi_b_lig_sdf"] = None
-                    st.success("단백질 B에 반영했습니다.")
-
-            up_pb = st.file_uploader("단백질 B (.pdb / .cif, 필수)", type=["pdb", "cif", "mmcif"], key="ppi_up_b")
-            if up_pb is not None:
-                p_out = WORK_ROOT / "ppi_inputs" / f"protB_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_pb.name)}"
-                p_out.parent.mkdir(parents=True, exist_ok=True)
-                p_out.write_bytes(up_pb.getvalue())
-                st.session_state["ppi_b_label"] = up_pb.name
-                st.session_state["ppi_b_pdb"] = str(p_out.resolve())
-
-            up_lb = st.file_uploader("리간드 B (.sdf, 선택)", type=["sdf", "mol"], key="ppi_up_lb")
-            if up_lb is not None:
-                l_out = WORK_ROOT / "ppi_inputs" / f"ligB_{re.sub(r'[^A-Za-z0-9._-]+', '_', up_lb.name)}"
-                l_out.parent.mkdir(parents=True, exist_ok=True)
-                l_out.write_bytes(up_lb.getvalue())
-                st.session_state["ppi_b_lig_label"] = up_lb.name
-                st.session_state["ppi_b_lig_sdf"] = str(l_out.resolve())
-
-            if st.session_state["ppi_b_lig_sdf"]:
-                if st.button("🗑️ 리간드 B 제거 (Apo로 전환)", key="ppi_clear_lb"):
-                    st.session_state["ppi_b_lig_sdf"] = None
-                    st.session_state["ppi_b_lig_label"] = None
-                    st.rerun()
-
-            if st.session_state["ppi_b_pdb"]:
-                lig_b_txt = f" + `{st.session_state['ppi_b_lig_label']}`" if st.session_state["ppi_b_lig_sdf"] else " (Apo)"
-                st.success(f"✅ 단백질 B: `{st.session_state['ppi_b_label']}`{lig_b_txt}")
-            else:
-                st.info("단백질 B를 업로드하거나 왼쪽 사이드바 **Example → 5T35**를 불러오세요.")
+            _render_ppi_unit_card("b", "#### 🟣 덩어리 B (탐색 대상)")
 
         st.divider()
+        ready_ppi = bool(
+            st.session_state["ppi_a_pdb"] and Path(st.session_state["ppi_a_pdb"]).exists()
+            and st.session_state["ppi_b_pdb"] and Path(st.session_state["ppi_b_pdb"]).exists()
+        )
+        if ready_ppi:
+            has_la = bool(st.session_state["ppi_a_lig_sdf"] and Path(st.session_state["ppi_a_lig_sdf"]).exists())
+            has_lb = bool(st.session_state["ppi_b_lig_sdf"] and Path(st.session_state["ppi_b_lig_sdf"]).exists())
+            tag_a = f"Holo A (`{st.session_state['ppi_a_label']}` + `{st.session_state['ppi_a_lig_label']}`)" if has_la else f"Apo A (`{st.session_state['ppi_a_label']}`)"
+            tag_b = f"Holo B (`{st.session_state['ppi_b_label']}` + `{st.session_state['ppi_b_lig_label']}`)" if has_lb else f"Apo B (`{st.session_state['ppi_b_label']}`)"
+            st.info(f"현재 PPI 분석 조합: **{tag_a}  ↔  {tag_b}** (각 덩어리를 하나의 강체 단위로 계산)")
+
         pp1, pp2, pp3 = st.columns([1.8, 1.4, 1.0])
         ppi_samples = pp1.slider("전역 PPI 샘플 수", min_value=1000, max_value=15000, value=4000, step=1000, key="ppi_samples")
         ppi_poses_n = pp2.slider("출력 클러스터 수", min_value=3, max_value=15, value=8, key="ppi_poses_n")
         ppi_seed = pp3.number_input("Seed", min_value=1, max_value=99999, value=42, key="ppi_seed")
 
-        ready_ppi = bool(
-            st.session_state["ppi_a_pdb"] and Path(st.session_state["ppi_a_pdb"]).exists()
-            and st.session_state["ppi_b_pdb"] and Path(st.session_state["ppi_b_pdb"]).exists()
-        )
         ppi_btn_c, ppi_prog_c = st.columns([1.3, 2.7], vertical_alignment="center")
         run_ppi_clicked = ppi_btn_c.button(
-            "🚀 자유 PPI 도킹 실행", type="primary", use_container_width=True, disabled=not ready_ppi
+            "🚀 PPI 분석 실행", type="primary", use_container_width=True, disabled=not ready_ppi
         )
         ppi_prog_slot = ppi_prog_c.empty()
 
         if run_ppi_clicked and ready_ppi:
-            ppi_bar = ppi_prog_slot.progress(0.0, text="자유 PPI 도킹 초기화 중...")
+            ppi_bar = ppi_prog_slot.progress(0.0, text="PPI 분석 초기화 중...")
 
             def _on_ppi_prog(frac: float, msg: str) -> None:
                 ppi_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
@@ -2088,16 +2141,16 @@ def main() -> None:
                     progress_callback=_on_ppi_prog,
                 )
                 st.session_state["ppi_result"] = ppi_res
-                st.success(f"PPI 도킹 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)")
+                st.success(f"PPI 분석 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)")
             except Exception as exc:
                 ppi_prog_slot.empty()
-                st.error(f"PPI 도킹 중 오류 발생: {exc}")
+                st.error(f"PPI 분석 중 오류 발생: {exc}")
         else:
             prev_ppi: Optional[PPIDockingResult] = st.session_state["ppi_result"]
             if prev_ppi is not None:
-                ppi_prog_slot.progress(1.0, text=f"최근 PPI 도킹 완료 ({len(prev_ppi.poses)}개, {prev_ppi.elapsed_seconds:.1f}s)")
+                ppi_prog_slot.progress(1.0, text=f"최근 PPI 분석 완료 ({len(prev_ppi.poses)}개, {prev_ppi.elapsed_seconds:.1f}s)")
             else:
-                ppi_prog_slot.caption("단백질 A·B를 준비한 뒤 실행 버튼을 누르세요 (리간드는 선택 사항).")
+                ppi_prog_slot.caption("덩어리 A·B를 준비한 뒤 실행 버튼을 누르세요 (리간드 유무 무관).")
 
         ppi_res: Optional[PPIDockingResult] = st.session_state["ppi_result"]
         if ppi_res is not None and ppi_res.poses:
