@@ -1,4 +1,4 @@
-"""Lightweight 3D protein-ligand contact analyzer (pure NumPy + RDKit)."""
+"""Lightweight 3D protein-ligand contact analyzer with atom coordinates for 3Dmol.js highlighting."""
 
 from __future__ import annotations
 
@@ -16,7 +16,14 @@ class BindingContact(BaseModel):
     resseq: str
     min_distance_a: float
     closest_receptor_atom: str
+    receptor_atom_xyz: Tuple[float, float, float]
+    closest_ligand_atom: str
+    ligand_atom_xyz: Tuple[float, float, float]
     contact_type: str
+
+    @property
+    def residue_label(self) -> str:
+        return f"{self.chain_id}:{self.resname}{self.resseq}"
 
 
 def find_binding_contacts(
@@ -32,10 +39,14 @@ def find_binding_contacts(
     conf = mol.GetConformer()
     lig_coords: List[List[float]] = []
     lig_elems: List[str] = []
+    lig_labels: List[str] = []
     for atom in mol.GetAtoms():
-        pos = conf.GetAtomPosition(atom.GetIdx())
+        idx = atom.GetIdx()
+        pos = conf.GetAtomPosition(idx)
+        sym = atom.GetSymbol().upper()
         lig_coords.append([pos.x, pos.y, pos.z])
-        lig_elems.append(atom.GetSymbol().upper())
+        lig_elems.append(sym)
+        lig_labels.append(f"{sym}{idx + 1}")
 
     if not lig_coords:
         return []
@@ -43,7 +54,11 @@ def find_binding_contacts(
     lig_min = lig_arr.min(axis=0) - cutoff_a
     lig_max = lig_arr.max(axis=0) + cutoff_a
 
-    best_by_res: Dict[Tuple[str, str, str], Tuple[float, str, str]] = {}
+    # (chain, resname, resseq) -> (dist, rec_atom, rec_xyz, lig_atom, lig_xyz, ctype)
+    best_by_res: Dict[
+        Tuple[str, str, str],
+        Tuple[float, str, Tuple[float, float, float], str, Tuple[float, float, float], str],
+    ] = {}
 
     for line in Path(receptor_pdb_path).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.startswith("ATOM  "):
@@ -87,8 +102,17 @@ def find_binding_contacts(
 
         key = (chain_id, resname, resseq)
         prev = best_by_res.get(key)
-        if prev is None or min_d < prev[0]:
-            best_by_res[key] = (min_d, atom_name, ctype)
+        # Prefer polar H-bond candidates when within 3.5 A; otherwise keep closest atom pair
+        is_better = prev is None or (
+            (ctype == "Polar / H-bond candidate" and prev[5] != "Polar / H-bond candidate")
+            or (ctype == prev[5] and min_d < prev[0])
+            or (prev[5] != "Polar / H-bond candidate" and min_d < prev[0])
+        )
+        if is_better:
+            rec_xyz = (round(x, 3), round(y, 3), round(z, 3))
+            lig_pt = lig_arr[min_idx]
+            lig_xyz = (round(float(lig_pt[0]), 3), round(float(lig_pt[1]), 3), round(float(lig_pt[2]), 3))
+            best_by_res[key] = (min_d, atom_name, rec_xyz, lig_labels[min_idx], lig_xyz, ctype)
 
     contacts = [
         BindingContact(
@@ -97,9 +121,12 @@ def find_binding_contacts(
             resseq=rseq,
             min_distance_a=round(dist, 2),
             closest_receptor_atom=aname,
+            receptor_atom_xyz=rec_xyz,
+            closest_ligand_atom=lig_atom,
+            ligand_atom_xyz=lig_xyz,
             contact_type=ctype,
         )
-        for (chain, rname, rseq), (dist, aname, ctype) in best_by_res.items()
+        for (chain, rname, rseq), (dist, aname, rec_xyz, lig_atom, lig_xyz, ctype) in best_by_res.items()
     ]
     contacts.sort(key=lambda c: c.min_distance_a)
     return contacts

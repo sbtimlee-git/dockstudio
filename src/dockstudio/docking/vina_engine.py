@@ -1,11 +1,14 @@
-"""AutoDock Vina protein-ligand docking engine with Meeko SDF reconstruction & RMSD check."""
+"""AutoDock Vina protein-ligand docking engine with real-time progress, Meeko SDF & RMSD check."""
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from meeko import PDBQTMolecule, RDKitMolCreate
 from rdkit import Chem
@@ -19,7 +22,9 @@ from dockstudio.core.models import (
     PreparedLigand,
     PreparedReceptor,
 )
-from dockstudio.docking.base import DockingEngine
+from dockstudio.docking.base import DockingEngine, ProgressCallback
+
+_VINA_PROGRESS_TOTAL_STARS = 51
 
 
 def compute_in_place_heavy_rmsd(pose_mol: Chem.Mol, ref_mol: Chem.Mol) -> Optional[float]:
@@ -29,7 +34,6 @@ def compute_in_place_heavy_rmsd(pose_mol: Chem.Mol, ref_mol: Chem.Mol) -> Option
         ref = Chem.RemoveHs(Chem.Mol(ref_mol))
         if prb.GetNumAtoms() != ref.GetNumAtoms():
             return None
-        # CalcRMS evaluates symmetry-mapped RMSD in-place without translating/rotating.
         rmsd = rdMolAlign.CalcRMS(prb, ref)
         return round(float(rmsd), 3)
     except Exception:
@@ -44,6 +48,94 @@ class VinaDockingEngine(DockingEngine):
     def __init__(self, cpu: int = 0) -> None:
         self.cpu = cpu if cpu > 0 else (os.cpu_count() or 1)
 
+    def _run_vina_with_progress(
+        self,
+        receptor_pdbqt: str,
+        ligand_pdbqt: str,
+        box: DockingBox,
+        docked_pdbqt_path: Path,
+        exhaustiveness: int,
+        n_poses: int,
+        seed: int,
+        progress_callback: ProgressCallback,
+    ) -> List[List[float]]:
+        meta_path = docked_pdbqt_path.with_suffix(".meta.json")
+        cmd = [
+            sys.executable,
+            "-u",
+            "-m",
+            "dockstudio.docking.vina_worker",
+            "--receptor", receptor_pdbqt,
+            "--ligand", ligand_pdbqt,
+            "--center", str(box.center[0]), str(box.center[1]), str(box.center[2]),
+            "--box-size", str(box.size[0]), str(box.size[1]), str(box.size[2]),
+            "--exhaustiveness", str(exhaustiveness),
+            "--n-poses", str(n_poses),
+            "--cpu", str(self.cpu),
+            "--seed", str(seed),
+            "--out-pdbqt", str(docked_pdbqt_path),
+            "--out-meta", str(meta_path),
+        ]
+
+        progress_callback(0.03, "그리드 맵(Affinity Maps) 계산 준비 중...")
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+
+        stars = 0
+        in_search = False
+        line_buf = ""
+        error_tail: List[str] = []
+        t0 = time.perf_counter()
+
+        assert proc.stdout is not None
+        while True:
+            chunk = proc.stdout.read(1)
+            if not chunk:
+                break
+            ch = chunk.decode("utf-8", errors="replace")
+            if ch == "*" and in_search:
+                stars += 1
+                frac_search = min(1.0, stars / _VINA_PROGRESS_TOTAL_STARS)
+                overall = 0.12 + 0.80 * frac_search
+                elapsed = time.perf_counter() - t0
+                progress_callback(
+                    overall,
+                    f"AutoDock Vina 포즈 탐색 중... {int(frac_search * 100)}% ({elapsed:.1f}s)",
+                )
+            elif ch == "\n":
+                stripped = line_buf.strip()
+                if stripped:
+                    error_tail.append(stripped)
+                    if len(error_tail) > 25:
+                        error_tail.pop(0)
+                if stripped == "DOCKSTUDIO_STAGE:MAPS":
+                    progress_callback(0.06, "Vina 그리드 맵 계산 중...")
+                elif stripped == "DOCKSTUDIO_STAGE:SEARCH":
+                    in_search = True
+                    progress_callback(0.12, f"AutoDock Vina 포즈 탐색 시작 (CPU {self.cpu} 스레드)...")
+                elif stripped == "DOCKSTUDIO_STAGE:WRITE":
+                    in_search = False
+                    progress_callback(0.93, "도킹 포즈 저장 및 SDF 복원 중...")
+                line_buf = ""
+            else:
+                line_buf += ch
+
+        ret = proc.wait()
+        if ret != 0 or not meta_path.exists():
+            tail_msg = "\n".join(error_tail[-8:])
+            raise RuntimeError(f"AutoDock Vina worker failed (exit {ret}):\n{tail_msg}")
+
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            meta_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return meta["energies"]
+
     def dock(
         self,
         receptor: PreparedReceptor,
@@ -54,23 +146,39 @@ class VinaDockingEngine(DockingEngine):
         n_poses: int = 9,
         seed: int = 42,
         reference_sdf: Optional[str | Path] = None,
+        progress_callback: Optional[ProgressCallback] = None,
     ) -> DockingResult:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        docked_pdbqt_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.pdbqt"
 
         t0 = time.perf_counter()
-        v = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
-        v.set_receptor(receptor.receptor_pdbqt_path)
-        v.set_ligand_from_file(ligand.pdbqt_path)
-        v.compute_vina_maps(
-            center=list(box.center),
-            box_size=list(box.size),
-        )
-        v.dock(exhaustiveness=exhaustiveness, n_poses=n_poses)
+        energies: Sequence[Sequence[float]]
+        if progress_callback is not None:
+            energies = self._run_vina_with_progress(
+                receptor_pdbqt=receptor.receptor_pdbqt_path,
+                ligand_pdbqt=ligand.pdbqt_path,
+                box=box,
+                docked_pdbqt_path=docked_pdbqt_path,
+                exhaustiveness=exhaustiveness,
+                n_poses=n_poses,
+                seed=seed,
+                progress_callback=progress_callback,
+            )
+        else:
+            v = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
+            v.set_receptor(receptor.receptor_pdbqt_path)
+            v.set_ligand_from_file(ligand.pdbqt_path)
+            v.compute_vina_maps(
+                center=list(box.center),
+                box_size=list(box.size),
+            )
+            v.dock(exhaustiveness=exhaustiveness, n_poses=n_poses)
+            energies = v.energies(n_poses=n_poses)
+            v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
 
-        energies = v.energies(n_poses=n_poses)
-        docked_pdbqt_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.pdbqt"
-        v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
+        if progress_callback is not None:
+            progress_callback(0.96, "Meeko SDF 복원 및 RMSD 계산 중...")
 
         # Parse true rmsd_lb / rmsd_ub (relative to Pose 1) from REMARK VINA RESULT lines
         pdbqt_text = docked_pdbqt_path.read_text(encoding="utf-8")
@@ -138,6 +246,9 @@ class VinaDockingEngine(DockingEngine):
         writer.close()
 
         elapsed = round(time.perf_counter() - t0, 2)
+        if progress_callback is not None:
+            progress_callback(1.0, f"도킹 완료! ({elapsed:.2f}s)")
+
         return DockingResult(
             engine=self.name,
             receptor_pdb_path=receptor.receptor_pdb_path,

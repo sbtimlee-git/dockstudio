@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from dockstudio.analysis import find_binding_contacts
+from dockstudio.analysis import BindingContact, find_binding_contacts
 from dockstudio.core.models import DockingBox, DockingResult, PreparedLigand, PreparedReceptor
 from dockstudio.docking import VinaDockingEngine
 from dockstudio.ligand import prepare_ligand_from_sdf, prepare_ligand_from_smiles
@@ -21,15 +22,25 @@ from dockstudio.pdb import prepare_receptor, search_pdb
 WORK_ROOT = Path("runs/streamlit_workspace")
 
 
+def _parse_resi_int(resseq: str) -> int:
+    m = re.search(r"-?\d+", str(resseq))
+    return int(m.group(0)) if m else 0
+
+
 def render_3dmol_viewer(
     receptor_pdb_text: str,
     box: Optional[DockingBox] = None,
     ref_ligand_text: Optional[str] = None,
     ref_format: str = "sdf",
     docked_ligand_sdf: Optional[str] = None,
-    height: int = 520,
+    highlighted_contacts: Optional[List[BindingContact]] = None,
+    show_ball_and_stick: bool = True,
+    show_contact_lines: bool = True,
+    show_residue_labels: bool = True,
+    enable_click_toggle: bool = True,
+    height: int = 540,
 ) -> None:
-    """Embed an interactive 3Dmol.js molecular viewer inside Streamlit."""
+    """Embed an interactive 3Dmol.js viewer with Ball-and-Stick functional groups & click toggling."""
     rec_js = json.dumps(receptor_pdb_text)
     ref_js = json.dumps(ref_ligand_text) if ref_ligand_text else "null"
     dock_js = json.dumps(docked_ligand_sdf) if docked_ligand_sdf else "null"
@@ -47,27 +58,46 @@ def render_3dmol_viewer(
         if box
         else "null"
     )
+    contacts_payload = [
+        {
+            "chain": c.chain_id,
+            "resname": c.resname,
+            "resi": _parse_resi_int(c.resseq),
+            "label": f"{c.chain_id}:{c.resname}{c.resseq}",
+            "rec_atom": c.closest_receptor_atom,
+            "rec_xyz": list(c.receptor_atom_xyz),
+            "lig_xyz": list(c.ligand_atom_xyz),
+            "dist": c.min_distance_a,
+            "ctype": c.contact_type,
+        }
+        for c in (highlighted_contacts or [])
+    ]
+    contacts_js = json.dumps(contacts_payload)
 
     html = f"""
-    <div id="viewer" style="width: 100%; height: {height}px; position: relative; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;"></div>
+    <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
+      <div id="viewer" style="width: 100%; height: 100%;"></div>
+      <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.78); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-family: sans-serif; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: auto;">
+        <span>💡 단백질 잔기를 <b>클릭</b>하면 작용기 Ball-and-Stick 표시를 직접 켜고 끌 수 있습니다</span>
+        <span id="picked-info" style="margin-left: 8px; color: #fbbf24; font-weight: 600;"></span>
+      </div>
+    </div>
     <script src="https://3dmol.org/build/3Dmol-min.js"></script>
     <script>
       (function() {{
         const elem = document.getElementById("viewer");
+        const pickedInfo = document.getElementById("picked-info");
         const viewer = $3Dmol.createViewer(elem, {{ backgroundColor: "#0f172a" }});
 
         const recData = {rec_js};
         viewer.addModel(recData, "pdb");
-        viewer.setStyle({{ model: 0 }}, {{
-          cartoon: {{ color: "spectrum", opacity: 0.85 }}
-        }});
 
         const refData = {ref_js};
         let zoomTarget = {{ model: 0 }};
         if (refData) {{
           const mRef = viewer.addModel(refData, {json.dumps(ref_format)});
           mRef.setStyle({{}}, {{
-            stick: {{ colorscheme: "greenCarbon", radius: 0.22 }}
+            stick: {{ colorscheme: "greenCarbon", radius: 0.20, opacity: 0.85 }}
           }});
           zoomTarget = {{ model: mRef.getID() }};
         }}
@@ -76,7 +106,8 @@ def render_3dmol_viewer(
         if (dockData) {{
           const mDock = viewer.addModel(dockData, "sdf");
           mDock.setStyle({{}}, {{
-            stick: {{ colorscheme: "cyanCarbon", radius: 0.25 }}
+            stick: {{ colorscheme: "cyanCarbon", radius: 0.22 }},
+            sphere: {{ colorscheme: "cyanCarbon", scale: 0.26 }}
           }});
           zoomTarget = {{ model: mDock.getID() }};
         }}
@@ -87,7 +118,7 @@ def render_3dmol_viewer(
             center: {{ x: box.cx, y: box.cy, z: box.cz }},
             dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
             color: "#f59e0b",
-            opacity: 0.22,
+            opacity: 0.16,
             wireframe: false
           }});
           viewer.addBox({{
@@ -98,7 +129,128 @@ def render_3dmol_viewer(
           }});
         }}
 
-        viewer.zoomTo(zoomTarget);
+        const contacts = {contacts_js};
+        const showBallStick = {json.dumps(show_ball_and_stick)};
+        const showLines = {json.dumps(show_contact_lines)};
+        const showLabels = {json.dumps(show_residue_labels)};
+        const enableClick = {json.dumps(enable_click_toggle)};
+
+        // Track active Ball-and-Stick residues as Map<"chain:resi", {{chain, resi, label, xyz}}>
+        const activeResidues = new Map();
+        if (showBallStick) {{
+          for (const c of contacts) {{
+            activeResidues.set(c.chain + ":" + c.resi, {{
+              chain: c.chain,
+              resi: c.resi,
+              label: c.label,
+              xyz: c.rec_xyz
+            }});
+          }}
+        }}
+
+        function applyProteinStyles() {{
+          viewer.removeAllLabels();
+          const hasHighlights = activeResidues.size > 0;
+          viewer.setStyle({{ model: 0 }}, {{
+            cartoon: {{ color: "spectrum", opacity: hasHighlights ? 0.62 : 0.88 }}
+          }});
+
+          activeResidues.forEach((r) => {{
+            viewer.addStyle(
+              {{ model: 0, chain: r.chain, resi: r.resi }},
+              {{
+                stick: {{ radius: 0.16, colorscheme: "orangeCarbon" }},
+                sphere: {{ scale: 0.26, colorscheme: "orangeCarbon" }}
+              }}
+            );
+            if (showLabels && r.xyz) {{
+              viewer.addLabel(r.label, {{
+                position: {{ x: r.xyz[0], y: r.xyz[1], z: r.xyz[2] }},
+                backgroundColor: "rgba(15, 23, 42, 0.82)",
+                fontColor: "#fde68a",
+                fontSize: 11,
+                borderColor: "#f59e0b",
+                borderThickness: 1,
+                inFront: true
+              }});
+            }}
+          }});
+
+          if (showLines) {{
+            for (const c of contacts) {{
+              const isPolar = c.ctype.indexOf("Polar") !== -1;
+              const isHydro = c.ctype.indexOf("Hydrophobic") !== -1;
+              const lineColor = isPolar ? "#fde047" : (isHydro ? "#34d399" : "#94a3b8");
+              viewer.addCylinder({{
+                start: {{ x: c.lig_xyz[0], y: c.lig_xyz[1], z: c.lig_xyz[2] }},
+                end: {{ x: c.rec_xyz[0], y: c.rec_xyz[1], z: c.rec_xyz[2] }},
+                radius: isPolar ? 0.065 : 0.045,
+                dashed: true,
+                dashLength: 0.22,
+                gapLength: 0.15,
+                color: lineColor,
+                fromCap: 1,
+                toCap: 1
+              }});
+              if (showLabels && isPolar) {{
+                viewer.addLabel(c.dist.toFixed(2) + " Å", {{
+                  position: {{
+                    x: (c.lig_xyz[0] + c.rec_xyz[0]) / 2,
+                    y: (c.lig_xyz[1] + c.rec_xyz[1]) / 2,
+                    z: (c.lig_xyz[2] + c.rec_xyz[2]) / 2
+                  }},
+                  backgroundColor: "rgba(0,0,0,0.65)",
+                  fontColor: "#fef08a",
+                  fontSize: 10,
+                  inFront: true
+                }});
+              }}
+            }}
+          }}
+        }}
+
+        applyProteinStyles();
+
+        if (enableClick) {{
+          viewer.setClickable({{ model: 0 }}, true, function(atom, v) {{
+            if (!atom) return;
+            const key = atom.chain + ":" + atom.resi;
+            const lbl = atom.chain + ":" + atom.resn + atom.resi;
+            if (activeResidues.has(key)) {{
+              activeResidues.delete(key);
+              pickedInfo.textContent = "해제: " + lbl;
+            }} else {{
+              activeResidues.set(key, {{
+                chain: atom.chain,
+                resi: atom.resi,
+                label: lbl,
+                xyz: [atom.x, atom.y, atom.z]
+              }});
+              pickedInfo.textContent = "선택(Ball-and-Stick): " + lbl;
+            }}
+            // Re-render protein styles (shapes from initial contact lines remain)
+            viewer.removeAllShapes();
+            if (box) {{
+              viewer.addBox({{
+                center: {{ x: box.cx, y: box.cy, z: box.cz }},
+                dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
+                color: "#f59e0b",
+                opacity: 0.16,
+                wireframe: false
+              }});
+              viewer.addBox({{
+                center: {{ x: box.cx, y: box.cy, z: box.cz }},
+                dimensions: {{ w: box.sx, h: box.sy, d: box.sz }},
+                color: "#fbbf24",
+                wireframe: true
+              }});
+            }}
+            applyProteinStyles();
+            v.render();
+          }});
+        }}
+
+        viewer.zoomTo(zoomTarget, 600);
         viewer.render();
       }})();
     </script>
@@ -110,7 +262,7 @@ def main() -> None:
     st.set_page_config(page_title="DockStudio Prototype", page_icon="🧬", layout="wide")
     st.title("🧬 DockStudio — Docking & MD-Ready Workbench (Prototype)")
     st.caption(
-        "RCSB PDB 검색 → OpenMM/PDBFixer 전처리 → AutoDock Vina 도킹 → 3D 포즈 분석 → OpenMM MD 패키지 내보내기"
+        "RCSB PDB 검색 → OpenMM/PDBFixer 전처리 → AutoDock Vina 도킹 → 3D 포즈·작용기 분석 → OpenMM MD 패키지 내보내기"
     )
 
     for key, default in [
@@ -321,6 +473,8 @@ def main() -> None:
                 box=st.session_state["docking_box"],
                 ref_ligand_text=ref_text,
                 ref_format="sdf",
+                show_ball_and_stick=False,
+                show_contact_lines=False,
                 height=440,
             )
 
@@ -334,16 +488,29 @@ def main() -> None:
             st.warning("먼저 [2. 구조 전처리 & 포켓/리간드] 탭에서 단백질을 전처리하세요.")
         else:
             if lig is None and rec.selected_ligand and rec.selected_ligand.smiles:
-                st.info("리간드가 아직 준비되지 않았습니다. 아래 버튼을 누르면 공결정 리간드 SMILES로 자동 준비 후 도킹합니다.")
+                st.info("리간드가 아직 준비되지 않았습니다. 실행 버튼을 누르면 공결정 리간드 SMILES로 자동 준비 후 도킹합니다.")
 
             dc1, dc2, dc3 = st.columns(3)
             exhaustiveness = dc1.slider("Exhaustiveness (정밀도 vs 속도)", min_value=2, max_value=32, value=8, step=2)
             n_poses = dc2.slider("출력 포즈 개수", min_value=1, max_value=20, value=9)
             seed = dc3.number_input("Random Seed", min_value=1, max_value=99999, value=42)
 
-            if st.button("🚀 AutoDock Vina 도킹 실행", type="primary"):
+            # Side-by-side Run Button + Real-Time Progress Bar
+            btn_col, prog_col = st.columns([1.2, 2.8], vertical_alignment="center")
+            run_clicked = btn_col.button(
+                "🚀 AutoDock Vina 도킹 실행", type="primary", use_container_width=True
+            )
+            progress_slot = prog_col.empty()
+
+            if run_clicked:
+                progress_bar = progress_slot.progress(0.0, text="도킹 초기화 중...")
+
+                def _on_progress(frac: float, message: str) -> None:
+                    progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
+
                 if lig is None:
                     if rec.selected_ligand and rec.selected_ligand.smiles:
+                        _on_progress(0.02, "공결정 리간드 3D Conformer 생성 중...")
                         lig = prepare_ligand_from_smiles(
                             smiles=rec.selected_ligand.smiles,
                             name=f"{rec.selected_ligand.resname}_redock",
@@ -351,24 +518,31 @@ def main() -> None:
                         )
                         st.session_state["prepared_ligand"] = lig
                     else:
+                        progress_slot.empty()
                         st.error("리간드를 먼저 준비해 주세요.")
                         st.stop()
 
                 box: DockingBox = st.session_state.get("docking_box", rec.suggested_box)
-                with st.spinner("AutoDock Vina 도킹 실행 중 (사무용 CPU 기준 약 10~40초)..."):
-                    engine = VinaDockingEngine()
-                    result = engine.dock(
-                        receptor=rec,
-                        ligand=lig,
-                        box=box,
-                        output_dir=WORK_ROOT / rec.pdb_id / "docking",
-                        exhaustiveness=int(exhaustiveness),
-                        n_poses=int(n_poses),
-                        seed=int(seed),
-                        reference_sdf=rec.reference_ligand_sdf_path,
-                    )
-                    st.session_state["docking_result"] = result
+                engine = VinaDockingEngine()
+                result = engine.dock(
+                    receptor=rec,
+                    ligand=lig,
+                    box=box,
+                    output_dir=WORK_ROOT / rec.pdb_id / "docking",
+                    exhaustiveness=int(exhaustiveness),
+                    n_poses=int(n_poses),
+                    seed=int(seed),
+                    reference_sdf=rec.reference_ligand_sdf_path,
+                    progress_callback=_on_progress,
+                )
+                st.session_state["docking_result"] = result
                 st.success(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
+            else:
+                prev_res: Optional[DockingResult] = st.session_state["docking_result"]
+                if prev_res is not None:
+                    progress_slot.progress(1.0, text=f"최근 도킹 완료 ({prev_res.elapsed_seconds:.2f}s)")
+                else:
+                    progress_slot.caption("대기 중 — 실행 버튼을 누르면 실시간 진행률이 여기에 표시됩니다.")
 
             res: Optional[DockingResult] = st.session_state["docking_result"]
             if res is not None and res.poses:
@@ -398,39 +572,88 @@ def main() -> None:
                 )
                 st.dataframe(pose_df, use_container_width=True, hide_index=True)
 
-                selected_rank = st.selectbox(
-                    "3D로 확인할 포즈 선택",
+                st.divider()
+                st.subheader("🔬 3D 포즈 & 상호작용 단백질 작용기(Ball-and-Stick) 분석")
+
+                vc1, vc2, vc3 = st.columns([1.2, 1.3, 2.5])
+                selected_rank = vc1.selectbox(
+                    "확인할 포즈 선택",
                     options=[p.rank for p in res.poses],
                     index=0,
                 )
+                cutoff_a = vc2.slider("상호작용 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2)
+                select_mode = vc3.radio(
+                    "작용기(Ball-and-Stick) 표시 영역",
+                    options=["극성/수소결합 잔기", "전체 상호작용 잔기", "직접 선택"],
+                    horizontal=True,
+                )
+
                 pose_sdf_text = extract_single_pose_sdf(res.docked_sdf_path, pose_rank=selected_rank)
+                contacts = find_binding_contacts(res.receptor_pdb_path, pose_sdf_text, cutoff_a=float(cutoff_a))
+
+                polar_contacts = [c for c in contacts if "Polar" in c.contact_type]
+                if select_mode == "극성/수소결합 잔기":
+                    highlighted = polar_contacts if polar_contacts else contacts[:6]
+                elif select_mode == "전체 상호작용 잔기":
+                    highlighted = contacts
+                else:
+                    label_map = {
+                        f"{c.residue_label} ({c.min_distance_a:.2f} Å · {c.contact_type.split()[0]})": c
+                        for c in contacts
+                    }
+                    default_labels = [
+                        k for k, c in label_map.items()
+                        if ("Polar" in c.contact_type) or (c in contacts[:5])
+                    ]
+                    chosen_labels = st.multiselect(
+                        "Ball-and-Stick으로 표시할 단백질 잔기 선택",
+                        options=list(label_map.keys()),
+                        default=default_labels,
+                    )
+                    highlighted = [label_map[k] for k in chosen_labels]
+
+                opt1, opt2, opt3, opt4, opt5 = st.columns(5)
+                show_bs = opt1.checkbox("작용기 Ball-and-Stick", value=True)
+                show_lines = opt2.checkbox("상호작용 점선·거리", value=True)
+                show_labels = opt3.checkbox("잔기 라벨", value=True)
+                show_ref = opt4.checkbox("공결정 리간드 비교", value=True)
+                show_box = opt5.checkbox("Docking Box", value=False)
+
                 rec_pdb_text = Path(res.receptor_pdb_path).read_text(encoding="utf-8")
                 ref_text = (
                     Path(rec.reference_ligand_sdf_path).read_text(encoding="utf-8")
-                    if rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
+                    if show_ref and rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
                     else None
                 )
-                st.caption("초록색: 원본 공결정 리간드 | 하늘색(Cyan): 선택된 도킹 포즈")
+                st.caption(
+                    "하늘색: 도킹 포즈 | 주황색 Ball-and-Stick: 선택된 단백질 작용기 | 노란 점선: 수소결합 후보 | 초록색: 원본 공결정 리간드"
+                )
                 render_3dmol_viewer(
                     receptor_pdb_text=rec_pdb_text,
-                    box=res.box,
+                    box=res.box if show_box else None,
                     ref_ligand_text=ref_text,
                     ref_format="sdf",
                     docked_ligand_sdf=pose_sdf_text,
-                    height=520,
+                    highlighted_contacts=highlighted,
+                    show_ball_and_stick=show_bs,
+                    show_contact_lines=show_lines,
+                    show_residue_labels=show_labels,
+                    enable_click_toggle=True,
+                    height=540,
                 )
 
-                contacts = find_binding_contacts(res.receptor_pdb_path, pose_sdf_text, cutoff_a=4.0)
                 if contacts:
-                    with st.expander(f"🔗 결합 포켓 상호작용 잔기 (4.0 Å 이내, {len(contacts)}개)", expanded=True):
+                    with st.expander(f"🔗 결합 포켓 상호작용 잔기 ({cutoff_a:.1f} Å 이내, 총 {len(contacts)}개)", expanded=True):
                         st.dataframe(
                             pd.DataFrame(
                                 [
                                     {
+                                        "표시 중": "✅" if c in highlighted else "",
                                         "Chain": c.chain_id,
                                         "Residue": f"{c.resname} {c.resseq}",
-                                        "Closest Atom": c.closest_receptor_atom,
-                                        "Min Distance (Å)": c.min_distance_a,
+                                        "Receptor Atom": c.closest_receptor_atom,
+                                        "Ligand Atom": c.closest_ligand_atom,
+                                        "Distance (Å)": c.min_distance_a,
                                         "Interaction": c.contact_type,
                                     }
                                     for c in contacts

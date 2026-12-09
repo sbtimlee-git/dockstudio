@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from dockstudio.core.models import (
     DockingBox,
@@ -12,6 +12,8 @@ from dockstudio.core.models import (
     PreparedLigand,
     PreparedReceptor,
 )
+
+ProgressCallback = Callable[[float, str], None]
 
 
 class DockingEngine(ABC):
@@ -30,6 +32,7 @@ class DockingEngine(ABC):
         n_poses: int = 9,
         seed: int = 42,
         reference_sdf: Optional[str | Path] = None,
+        progress_callback: Optional[ProgressCallback] = None,
     ) -> DockingResult:
         """Run docking and return standardized DockingResult with MD-ready SDF poses."""
         raise NotImplementedError
