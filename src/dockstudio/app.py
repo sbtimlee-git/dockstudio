@@ -85,7 +85,7 @@ def render_3dmol_viewer(
         total_height = height + 62
         ref_chk_html = (
             '<label class="ds-chk"><input type="checkbox" id="chk-ref"><span>원본 공결정 리간드</span></label>'
-            if ref_ligand_text
+            if (ref_ligand_text and ref_ligand_text.strip())
             else ""
         )
         box_chk_html = (
@@ -364,14 +364,21 @@ def render_3dmol_viewer(
         bindToggle("chk-int", "showInteractions");
         bindToggle("chk-box", "showBox");
 
+        let defaultView = null;
         const resetBtn = document.getElementById("btn-reset-view");
         if (resetBtn) {{
           resetBtn.addEventListener("click", function() {{
             if (storageKey) {{
               try {{ localStorage.removeItem("ds_cam_" + storageKey); }} catch (e) {{}}
             }}
-            viewer.zoomTo(zoomTarget, 350);
+            if (defaultView) {{
+              viewer.setView(defaultView.slice());
+            }} else {{
+              viewer.setView([0, 0, 0, 0, 0, 0, 0, 1]);
+              viewer.zoomTo(zoomTarget, 0);
+            }}
             viewer.render();
+            persistCamera();
           }});
         }}
 
@@ -404,7 +411,12 @@ def render_3dmol_viewer(
 
         redrawScene();
 
-        // Restore exact previous camera angle/zoom if available; otherwise zoom once without jarring animation
+        // Compute canonical initial view (identity rotation + centered zoom)
+        viewer.setView([0, 0, 0, 0, 0, 0, 0, 1]);
+        viewer.zoomTo(zoomTarget, 0);
+        defaultView = viewer.getView().slice();
+
+        // Restore exact previous camera angle/zoom if available
         let restoredCam = false;
         if (storageKey) {{
           try {{
@@ -420,7 +432,6 @@ def render_3dmol_viewer(
           }} catch (e) {{}}
         }}
         if (!restoredCam) {{
-          viewer.zoomTo(zoomTarget, 0);
           viewer.render();
           persistCamera();
         }}
@@ -799,9 +810,14 @@ def main() -> None:
                     if rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
                     else None
                 )
-                st.caption(
-                    "하늘색: 도킹 포즈 | 주황색 Ball-and-Stick: 선택된 단백질 작용기 | 노란 점선: 수소결합 후보 | 초록색: 원본 공결정 리간드"
-                )
+                legend_parts = [
+                    "하늘색: 도킹 포즈",
+                    "주황색 Ball-and-Stick: 선택된 단백질 작용기",
+                    "노란 점선: 수소결합 후보",
+                ]
+                if ref_text:
+                    legend_parts.append("초록색: 원본 공결정 리간드")
+                st.caption(" | ".join(legend_parts))
                 render_3dmol_viewer(
                     receptor_pdb_text=rec_pdb_text,
                     box=res.box,
