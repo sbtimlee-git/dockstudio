@@ -50,6 +50,8 @@ class ProteinStructure:
     pdb_lines: List[str]          # All ATOM lines (including H if present) for clean export
     tree: cKDTree
     ca_tree: cKDTree
+    warhead_coords: Optional[np.ndarray] = None  # (W, 3) heavy atoms of bound warhead (Holo unit)
+    warhead_tree: Optional[cKDTree] = None
 
     @property
     def center(self) -> np.ndarray:
@@ -108,12 +110,25 @@ def extract_chain_pdb(
     return out_path
 
 
+def _load_sdf_heavy_coords(sdf_path: str | Path) -> Optional[np.ndarray]:
+    from rdkit import Chem
+
+    suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=True)
+    mol = next((m for m in suppl if m is not None), None)
+    if mol is None or mol.GetNumConformers() == 0:
+        return None
+    conf = mol.GetConformer()
+    pts = [list(conf.GetAtomPosition(i)) for i in range(mol.GetNumAtoms())]
+    return np.asarray(pts, dtype=float) if pts else None
+
+
 def load_protein_structure(
     pdb_path: str | Path,
     chains: Optional[Sequence[str]] = None,
     name: Optional[str] = None,
+    warhead_sdf: Optional[str | Path] = None,
 ) -> ProteinStructure:
-    """Load heavy-atom geometry and chemical interaction flags from a PDB/mmCIF file."""
+    """Load heavy-atom geometry and chemical interaction flags from a PDB/mmCIF (and optional bound warhead SDF)."""
     path = Path(pdb_path)
     wanted = {c.strip().upper() for c in chains} if chains else None
     raw_lines = _read_pdb_lines(path)
@@ -183,6 +198,9 @@ def load_protein_structure(
 
     coords_arr = np.asarray(coords, dtype=float)
     ca_arr = np.asarray(ca_coords, dtype=float) if ca_coords else coords_arr[::8]
+    wh_coords = _load_sdf_heavy_coords(warhead_sdf) if warhead_sdf else None
+    wh_tree = cKDTree(wh_coords) if wh_coords is not None and len(wh_coords) > 0 else None
+
     return ProteinStructure(
         name=name or path.stem,
         coords=coords_arr,
@@ -199,6 +217,8 @@ def load_protein_structure(
         pdb_lines=kept_pdb_lines,
         tree=cKDTree(coords_arr),
         ca_tree=cKDTree(ca_arr),
+        warhead_coords=wh_coords,
+        warhead_tree=wh_tree,
     )
 
 
@@ -219,9 +239,9 @@ def fast_score_ppi_pose(
     constraint: Optional[ExitVectorConstraint] = None,
     max_severe_clashes: int = 8,
 ) -> Optional[Tuple[float, int, float]]:
-    """Ultra-fast coarse-to-fine PPI scorer for sampling loops.
+    """Ultra-fast coarse-to-fine Holo-Holo PPI scorer for sampling loops.
 
-    Returns (ppi_score, severe_clash_count, approx_bsa) or None if rejected by coarse C-alpha filter.
+    Returns (ppi_score, severe_clash_count, approx_bsa) or None if rejected by coarse C-alpha or warhead clash filter.
     """
     # Stage 1: Coarse C-alpha backbone filter (< 0.05 ms)
     ca_b = apply_rigid_transform(prot_b.ca_coords, rot_matrix, translation)
@@ -231,8 +251,24 @@ def fast_score_ppi_pose(
     if int(np.sum(ca_dists < 3.6)) > 2:
         return None  # Backbone interpenetration
 
+    # Stage 1b: Holo-Holo warhead steric clash filter (prevents protein crushing bound warheads!)
+    wh_b_t: Optional[np.ndarray] = None
+    if prot_b.warhead_coords is not None and len(prot_b.warhead_coords) > 0:
+        wh_b_t = apply_rigid_transform(prot_b.warhead_coords, rot_matrix, translation)
+        d_whb_pa, _ = prot_a.tree.query(wh_b_t, k=1)
+        if int(np.sum(d_whb_pa < 2.2)) > 1:
+            return None
+        if prot_a.warhead_tree is not None:
+            d_wh_wh, _ = prot_a.warhead_tree.query(wh_b_t, k=1)
+            if int(np.sum(d_wh_wh < 2.0)) > 0:
+                return None
+
     # Stage 2: Heavy-atom pair scoring via cKDTree within 4.5 A
     coords_b = apply_rigid_transform(prot_b.coords, rot_matrix, translation)
+    if prot_a.warhead_tree is not None:
+        d_wha_pb, _ = prot_a.warhead_tree.query(coords_b, k=1)
+        if int(np.sum(d_wha_pb < 2.2)) > 1:
+            return None
     # Pre-filter B atoms whose nearest A atom is <= 4.5 A
     d_near, _ = prot_a.tree.query(coords_b, k=1, distance_upper_bound=4.5)
     active_b = np.nonzero(np.isfinite(d_near))[0]

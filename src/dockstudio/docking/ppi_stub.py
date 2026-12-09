@@ -1,4 +1,4 @@
-"""Phase 3 extension stub for Protein-Protein Docking (HADDOCK3 / LightDock / Boltz-2)."""
+"""External PPI / Co-folding backend extension slot (native rigid PPI is in dockstudio.ppi)."""
 
 from __future__ import annotations
 
@@ -10,18 +10,18 @@ from typing import List, Optional
 class PPIDockingConfig:
     receptor_pdb: str
     partner_pdb: str
-    backend: str = "boltz2"  # Options: "boltz2", "haddock3", "lightdock"
+    backend: str = "boltz2"  # External backends: "boltz2", "haddock3", "lightdock"
     interface_residues_a: Optional[List[int]] = None
     interface_residues_b: Optional[List[int]] = None
 
 
 class PPIDockingEngineStub:
-    """Placeholder interface showing how Phase 3 PPI engines plug into DockStudio."""
+    """Extension hook for external GPU/CLI PPI backends (use dockstudio.ppi.PPIDockingEngine for local CPU)."""
 
     supported_backends = ("boltz2", "haddock3", "lightdock")
 
     def run(self, config: PPIDockingConfig) -> None:
         raise NotImplementedError(
-            f"PPI backend '{config.backend}' is scheduled for Phase 3. "
-            "Use receptor_pH7.4.pdb and partner_pH7.4.pdb produced by dockstudio.pdb.prepare."
+            f"External backend '{config.backend}' is not configured yet. "
+            "Use dockstudio.ppi.PPIDockingEngine or dockstudio.protac.PROTACDockingPipeline for local CPU docking."
         )

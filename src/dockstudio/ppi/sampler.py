@@ -72,6 +72,8 @@ class PPIDockingEngine:
         output_dir: str | Path,
         chains_a: Optional[List[str]] = None,
         chains_b: Optional[List[str]] = None,
+        warhead_a_sdf: Optional[str | Path] = None,
+        warhead_b_sdf: Optional[str | Path] = None,
         constraint: Optional[ExitVectorConstraint] = None,
         n_samples: int = 3000,
         n_refine: int = 40,
@@ -82,17 +84,17 @@ class PPIDockingEngine:
         reference_b_chains: Optional[List[str]] = None,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> PPIDockingResult:
-        """Sample, refine, and cluster Protein A + Protein B complexes."""
+        """Sample, refine, and cluster Protein A (+Warhead A) and Protein B (+Warhead B) complexes."""
         t0 = time.perf_counter()
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         rng = np.random.default_rng(seed)
 
         if progress_callback:
-            progress_callback(0.03, "단백질 A / B 구조 로딩 중...")
+            progress_callback(0.03, "단백질 A / B (Holo 덩어리) 구조 로딩 중...")
 
-        prot_a = load_protein_structure(protein_a_pdb, chains=chains_a)
-        prot_b = load_protein_structure(protein_b_pdb, chains=chains_b)
+        prot_a = load_protein_structure(protein_a_pdb, chains=chains_a, warhead_sdf=warhead_a_sdf)
+        prot_b = load_protein_structure(protein_b_pdb, chains=chains_b, warhead_sdf=warhead_b_sdf)
 
         ref_b_ca: Optional[np.ndarray] = None
         if reference_b_pdb and Path(reference_b_pdb).exists():
