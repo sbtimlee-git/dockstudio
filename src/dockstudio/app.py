@@ -677,12 +677,16 @@ def render_3dmol_viewer(
             persistCamera();
           }});
         }});
-        elem.addEventListener("wheel", function() {{
-          requestAnimationFrame(function() {{
-            syncZoomUI();
-            persistCamera();
-          }});
-        }}, {{ passive: true }});
+        // Mouse wheel: wheel UP (deltaY < 0) -> Zoom IN, wheel DOWN (deltaY > 0) -> Zoom OUT
+        elem.addEventListener("wheel", function(e) {{
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          if (e.deltaY === 0) return;
+          const mag = Math.min(Math.abs(e.deltaY), 150);
+          const factor = Math.exp(-Math.sign(e.deltaY) * mag * 0.0014);
+          applyZoomRatio(getCurrentZoomRatio() * factor);
+        }}, {{ capture: true, passive: false }});
         elem.addEventListener("touchend", function() {{
           requestAnimationFrame(function() {{
             syncZoomUI();
