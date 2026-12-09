@@ -96,7 +96,7 @@ def render_3dmol_viewer(
         toolbar_html = f"""
         <div class="ds-toolbar">
           <div class="ds-toolbar-left">
-            <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기 Ball-and-Stick</span></label>
+            <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
             <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
             {ref_chk_html}
             <label class="ds-chk"><input type="checkbox" id="chk-int"><span>상호작용</span></label>
@@ -637,7 +637,7 @@ def render_3dmol_viewer(
                 if (bsEl) bsEl.checked = true;
                 persistState();
               }}
-              pickedInfo.textContent = "선택(Ball-and-Stick): " + lbl;
+              pickedInfo.textContent = "선택: " + lbl;
             }}
             redrawScene();
           }});
@@ -1029,7 +1029,7 @@ def main() -> None:
                 )
                 cutoff_a = vc2.slider("상호작용 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2)
                 select_mode = vc3.radio(
-                    "작용기(Ball-and-Stick) 표시 영역",
+                    "작용기 표시 영역",
                     options=["극성/수소결합 잔기", "전체 상호작용 잔기", "직접 선택"],
                     horizontal=True,
                 )
@@ -1052,7 +1052,7 @@ def main() -> None:
                         if ("Polar" in c.contact_type) or (c in contacts[:5])
                     ]
                     chosen_labels = st.multiselect(
-                        "Ball-and-Stick으로 표시할 단백질 잔기 선택",
+                        "작용기로 표시할 단백질 잔기 선택",
                         options=list(label_map.keys()),
                         default=default_labels,
                     )
@@ -1066,7 +1066,7 @@ def main() -> None:
                 )
                 legend_parts = [
                     "하늘색: 도킹 포즈",
-                    "주황색 Ball-and-Stick: 선택된 단백질 작용기",
+                    "주황색: 선택된 단백질 작용기",
                     "노란 점선: 수소결합 후보",
                 ]
                 if ref_text:
