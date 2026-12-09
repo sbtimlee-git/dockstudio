@@ -924,7 +924,7 @@ def render_home_page() -> None:
         )
 
     st.divider()
-    st.subheader("DockStudio 연혁")
+    st.subheader("업데이트 내역")
     changelog_rows = [
         {
             "단계": "Phase 3.5",
@@ -963,11 +963,11 @@ def render_home_page() -> None:
         },
         {
             "단계": "Phase 1",
-            "주요 업데이트": "DockStudio 초기 프로토타입 구축 (`1HSG` 벤치마크 통과)",
+            "주요 업데이트": "DockStudio 초기 프로토타입 구축 (1HSG 벤치마크 통과)",
             "상세 내용": (
                 "RCSB PDB 검색 API v2/GraphQL 연동, OpenMM+PDBFixer pH 7.4 전처리, RDKit+Meeko 리간드 준비, "
                 "AutoDock Vina 도킹 엔진(1HSG HIV-1 Protease + MK1 Redocking Top-1 ΔG -11.22 kcal/mol, RMSD 1.061 Å), "
-                "OpenMM + OpenFF Sage MD `.zip` 내보내기 및 WSL2 + Python 3.12 (`uv`) 원클릭 환경 구성."
+                "OpenMM + OpenFF Sage MD .zip 내보내기 및 WSL2 + Python 3.12 (uv) 원클릭 환경 구성."
             ),
         },
     ]
@@ -1005,16 +1005,29 @@ def main() -> None:
             text-align: left;
             padding-left: 0.75rem;
         }
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button,
         section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button {
-            font-size: 1.35rem;
-            font-weight: 700;
-            border: none;
-            background: transparent;
-            padding: 0.35rem 0.25rem;
-            box-shadow: none;
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            padding: 0.5rem 0.1rem !important;
+            justify-content: center !important;
+            text-align: center !important;
+            min-height: 3.6rem !important;
         }
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button p,
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button span,
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button div[data-testid="stMarkdownContainer"] p,
+        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button p {
+            font-size: 2.2rem !important;
+            font-weight: 800 !important;
+            line-height: 1.15 !important;
+            letter-spacing: -0.02em !important;
+            white-space: nowrap !important;
+        }
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button:hover,
         section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button:hover {
-            background: rgba(255, 255, 255, 0.06);
+            background: rgba(255, 255, 255, 0.06) !important;
         }
         </style>
         """,
