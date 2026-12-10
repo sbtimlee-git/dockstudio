@@ -60,6 +60,9 @@ class PPIDockingPose(BaseModel):
     transformed_ligand_b_sdf_path: Optional[str] = None
     l_rmsd_a: Optional[float] = None  # Mobile-protein Ca RMSD vs reference (CAPRI L-RMSD)
     cluster_size: int = 1
+    interface_refined: bool = False
+    clashes_before_refine: Optional[int] = None
+    energy_delta_kcal_mol: Optional[float] = None
 
 
 class PPIDockingResult(BaseModel):

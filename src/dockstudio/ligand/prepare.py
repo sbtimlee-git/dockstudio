@@ -34,19 +34,94 @@ def recommended_exhaustiveness(num_rotatable_bonds: int) -> Tuple[int, Optional[
     return 8, None
 
 
+_METAL_ZBG_PATTERNS: Tuple[Tuple[str, str], ...] = (
+    # Primary sulfonamide -S(=O)(=O)NH2 -> -S(=O)(=O)[NH-] (CA-II Zn2+ chelation)
+    ("[S:1](=[O:2])(=[O:3])[NH2:4]", "Sulfonamide ZBG (-SO2NH-)"),
+    # Hydroxamic acid -C(=O)N-OH -> -C(=O)N-[O-] (HDAC/MMP Zn2+ chelation)
+    ("[C:1](=[O:2])[N:3][OH:4]", "Hydroxamate ZBG (-CONHO-)"),
+    # Aliphatic/aromatic thiol -SH -> -[S-] (MMP/metallo-beta-lactamase chelation)
+    ("[#6:1][SH:2]", "Thiolate ZBG (-S-)"),
+)
+
+
+def enumerate_metal_zbg_states(smiles: str) -> List[Dict[str, object]]:
+    """Generate metal-binding (ZBG) deprotonated states (sulfonamide/hydroxamate/thiolate) for metalloenzyme docking."""
+    mol = Chem.MolFromSmiles(smiles.strip())
+    if mol is None:
+        return []
+
+    out: List[Dict[str, object]] = []
+    seen: set[str] = set()
+    for smarts, label in _METAL_ZBG_PATTERNS:
+        pat = Chem.MolFromSmarts(smarts)
+        if pat is None:
+            continue
+        matches = mol.GetSubstructMatches(pat)
+        if not matches:
+            continue
+        # Deprotonate the terminal donor atom (last atom in SMARTS match)
+        donor_idx = matches[0][-1]
+        rw = Chem.RWMol(mol)
+        atom = rw.GetAtomWithIdx(donor_idx)
+        cur_h = atom.GetTotalNumHs()
+        if cur_h <= 0:
+            continue
+        atom.SetFormalCharge(atom.GetFormalCharge() - 1)
+        atom.SetNoImplicit(True)
+        atom.SetNumExplicitHs(max(0, cur_h - 1))
+        try:
+            Chem.SanitizeMol(rw)
+            smi_c = Chem.MolToSmiles(rw.GetMol(), isomericSmiles=True)
+            if smi_c not in seen:
+                seen.add(smi_c)
+                m_out = rw.GetMol()
+                out.append(
+                    {
+                        "smiles": smi_c,
+                        "net_charge": int(Chem.GetFormalCharge(m_out)),
+                        "charged_atoms": int(sum(abs(a.GetFormalCharge()) for a in m_out.GetAtoms())),
+                        "is_default": False,
+                        "zbg_note": label,
+                    }
+                )
+        except Exception:
+            continue
+    return out
+
+
 def enumerate_ph_microstates(
     smiles: str,
     ph: float = 7.4,
     max_states: int = 8,
+    include_metal_zbg: bool = False,
 ) -> List[Dict[str, object]]:
-    """Enumerate physiological ionization microstates around `ph` via Dimorphite-DL."""
+    """Enumerate physiological ionization microstates around `ph` via Dimorphite-DL.
+
+    Prioritizes the dominant physiological state at exact `ph` (while preferring mono-protonated
+    q=±1 over over-protonated |q|>=2 states for diamines/piperazines whose second pKa is depressed),
+    and optionally appends metal-binding ZBG deprotonated states (sulfonamide/hydroxamate/thiolate).
+    """
     raw_mol = Chem.MolFromSmiles(smiles.strip())
     if raw_mol is None:
         raise ValueError(f"Invalid SMILES string: {smiles!r}")
     canonical = Chem.MolToSmiles(raw_mol, isomericSmiles=True)
 
+    # 1) Strict window at exact pH to find the primary physiological charge direction
     try:
-        variants = _dimorphite_protonate(
+        strict_variants = _dimorphite_protonate(
+            canonical,
+            ph_min=float(ph),
+            ph_max=float(ph),
+            precision=0.0,
+            max_variants=16,
+            validate_output=True,
+        )
+    except Exception:
+        strict_variants = [canonical]
+
+    # 2) Wider window (precision=0.5) for alternative physiological microstates
+    try:
+        wide_variants = _dimorphite_protonate(
             canonical,
             ph_min=float(ph),
             ph_max=float(ph),
@@ -55,11 +130,26 @@ def enumerate_ph_microstates(
             validate_output=True,
         )
     except Exception:
-        variants = [canonical]
+        wide_variants = list(strict_variants)
+
+    strict_set: set[str] = set()
+    strict_qs: List[int] = []
+    for var_smi in strict_variants:
+        m = Chem.MolFromSmiles(var_smi)
+        if m is not None:
+            sc = Chem.MolToSmiles(m, isomericSmiles=True)
+            strict_set.add(sc)
+            strict_qs.append(int(Chem.GetFormalCharge(m)))
+
+    # Determine physiological target charge:
+    # - Exact strict state if |q| <= 1 (e.g., neutral 0, carboxylate -1, mono-amine +1)
+    # - For diamines/piperazines where independent-site pKa predicts |q| >= 2, prefer mono-ionized |q| = 1
+    dom_q = strict_qs[0] if strict_qs else int(Chem.GetFormalCharge(raw_mol))
+    target_q = (1 if dom_q > 0 else -1) if abs(dom_q) >= 2 else dom_q
 
     seen: set[str] = set()
-    parsed = []
-    for var_smi in variants:
+    parsed: List[Tuple[int, int, int, int, str, Optional[str]]] = []
+    for var_smi in list(strict_variants) + list(wide_variants):
         m = Chem.MolFromSmiles(var_smi)
         if m is None:
             continue
@@ -69,31 +159,48 @@ def enumerate_ph_microstates(
         seen.add(smi_c)
         charged_atoms = int(sum(abs(a.GetFormalCharge()) for a in m.GetAtoms()))
         net_q = int(Chem.GetFormalCharge(m))
-        parsed.append((charged_atoms, abs(net_q), net_q, smi_c))
+        q_dist = abs(net_q - target_q)
+        # Priority: matches target_q first, then strict-window match, then fewer charged atoms
+        is_non_strict = 0 if (smi_c in strict_set or net_q == target_q) else 1
+        parsed.append((q_dist, is_non_strict, charged_atoms, net_q, smi_c, None))
 
     if not parsed:
         net_q = int(Chem.GetFormalCharge(raw_mol))
         charged_atoms = int(sum(abs(a.GetFormalCharge()) for a in raw_mol.GetAtoms()))
-        parsed.append((charged_atoms, abs(net_q), net_q, canonical))
+        parsed.append((0, 0, charged_atoms, net_q, canonical, None))
 
-    # Also ensure original input SMILES is offered as an explicit choice if distinct
     if canonical not in seen:
         net_q = int(Chem.GetFormalCharge(raw_mol))
         charged_atoms = int(sum(abs(a.GetFormalCharge()) for a in raw_mol.GetAtoms()))
-        parsed.append((charged_atoms + 50, abs(net_q), net_q, canonical))
+        parsed.append((50, 1, charged_atoms, net_q, canonical, None))
+        seen.add(canonical)
 
-    parsed.sort(key=lambda item: (item[0], item[1], item[3]))
+    parsed.sort(key=lambda item: (item[0], item[1], item[2], item[4]))
+
     results: List[Dict[str, object]] = []
-    for idx, (charged_atoms, _abs_q, net_q, smi_c) in enumerate(parsed[:max_states]):
-        results.append(
-            {
-                "smiles": smi_c,
-                "net_charge": net_q,
-                "charged_atoms": charged_atoms if charged_atoms < 50 else charged_atoms - 50,
-                "is_default": idx == 0,
-            }
-        )
-    return results
+    for idx, (_qd, _ns, charged_atoms, net_q, smi_c, note) in enumerate(parsed[:max_states]):
+        row: Dict[str, object] = {
+            "smiles": smi_c,
+            "net_charge": net_q,
+            "charged_atoms": charged_atoms,
+            "is_default": idx == 0,
+        }
+        if note:
+            row["zbg_note"] = note
+        results.append(row)
+
+    if include_metal_zbg:
+        for z_state in enumerate_metal_zbg_states(canonical):
+            z_smi = str(z_state["smiles"])
+            if z_smi not in seen:
+                seen.add(z_smi)
+                results.append(z_state)
+            else:
+                for r in results:
+                    if r["smiles"] == z_smi and "zbg_note" not in r:
+                        r["zbg_note"] = z_state["zbg_note"]
+
+    return results[: max(max_states, len(results) if include_metal_zbg else max_states)]
 
 
 def protonate_smiles_at_ph(smiles: str, ph: float = 7.4) -> str:

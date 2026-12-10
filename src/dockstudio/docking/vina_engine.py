@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from meeko import PDBQTMolecule, RDKitMolCreate
@@ -87,7 +87,10 @@ class VinaDockingEngine(DockingEngine):
         progress_callback: ProgressCallback,
         flex_pdbqt: Optional[str] = None,
         use_metal_coord: bool = False,
+        scoring_function: str = "vina",
+        precomputed_maps_prefix: Optional[str] = None,
     ) -> List[List[float]]:
+        sf_name = "vinardo" if str(scoring_function).lower() == "vinardo" else "vina"
         meta_path = docked_pdbqt_path.with_suffix(".meta.json")
         cmd = [
             sys.executable,
@@ -102,6 +105,7 @@ class VinaDockingEngine(DockingEngine):
             "--n-poses", str(n_poses),
             "--cpu", str(self.cpu),
             "--seed", str(seed),
+            "--sf", sf_name,
             "--out-pdbqt", str(docked_pdbqt_path),
             "--out-meta", str(meta_path),
         ]
@@ -109,8 +113,10 @@ class VinaDockingEngine(DockingEngine):
             cmd.extend(["--flex", flex_pdbqt])
         if use_metal_coord:
             cmd.append("--metal-coord")
+        if precomputed_maps_prefix:
+            cmd.extend(["--maps-prefix", str(precomputed_maps_prefix)])
 
-        progress_callback(0.03, "그리드 맵(Affinity Maps) 계산 준비 중...")
+        progress_callback(0.03, "Preparing affinity grid maps..." if sf_name == "vinardo" else "그리드 맵(Affinity Maps) 준비 중...")
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -136,14 +142,16 @@ class VinaDockingEngine(DockingEngine):
                 overall = 0.12 + 0.80 * frac_search
                 elapsed = time.perf_counter() - t0
                 tags = []
+                if sf_name == "vinardo":
+                    tags.append("Vinardo")
                 if use_metal_coord:
-                    tags.append("금속배위 TZ")
+                    tags.append("Metal-TZ")
                 if flex_pdbqt:
-                    tags.append("유연측쇄")
-                mode_tag = f"AutoDock Vina ({'+'.join(tags)})" if tags else "AutoDock Vina"
+                    tags.append("Flex")
+                mode_tag = f"Vina ({'+'.join(tags)})" if tags else "AutoDock Vina"
                 progress_callback(
                     overall,
-                    f"{mode_tag} 포즈 탐색 중... {int(frac_search * 100)}% ({elapsed:.1f}s)",
+                    f"{mode_tag} searching... {int(frac_search * 100)}% ({elapsed:.1f}s)",
                 )
             elif ch == "\n":
                 stripped = line_buf.strip()
@@ -152,14 +160,18 @@ class VinaDockingEngine(DockingEngine):
                     if len(error_tail) > 25:
                         error_tail.pop(0)
                 if stripped == "DOCKSTUDIO_STAGE:MAPS":
-                    msg = "금속 배위 TZ 그리드 맵 보정 중..." if use_metal_coord else "Vina 그리드 맵 계산 중..."
+                    msg = (
+                        "Loading precomputed affinity maps..."
+                        if precomputed_maps_prefix
+                        else ("Augmenting Metal-TZ affinity maps..." if use_metal_coord else f"Computing {sf_name} affinity maps...")
+                    )
                     progress_callback(0.06, msg)
                 elif stripped == "DOCKSTUDIO_STAGE:SEARCH":
                     in_search = True
-                    progress_callback(0.12, f"AutoDock Vina 포즈 탐색 시작 (CPU {self.cpu} 스레드)...")
+                    progress_callback(0.12, f"Searching poses ({sf_name}, {self.cpu} CPU threads)...")
                 elif stripped == "DOCKSTUDIO_STAGE:WRITE":
                     in_search = False
-                    progress_callback(0.93, "도킹 포즈 저장 및 SDF 복원 중...")
+                    progress_callback(0.93, "Writing poses & reconstructing SDF...")
                 line_buf = ""
             else:
                 line_buf += ch
@@ -176,6 +188,34 @@ class VinaDockingEngine(DockingEngine):
             pass
         return meta["energies"]
 
+    def precompute_receptor_maps(
+        self,
+        receptor: PreparedReceptor,
+        box: DockingBox,
+        map_prefix: str | Path,
+        scoring_function: str = "vina",
+        enable_metal_coordination: Optional[bool] = None,
+        seed: int = 42,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        """Precompute all 20 universal Vina/Vinardo grid maps once (with optional Metal-TZ) for fast batch reuse."""
+        sf_name = "vinardo" if str(scoring_function).lower() == "vinardo" else "vina"
+        prefix_str = str(map_prefix)
+        Path(prefix_str).parent.mkdir(parents=True, exist_ok=True)
+
+        metal_sites: List[Dict[str, object]] = []
+        if enable_metal_coordination is not False:
+            metal_sites = detect_metal_coordination_sites(
+                receptor.receptor_pdbqt_path, box_center=box.center, box_size=box.size
+            )
+
+        v = Vina(sf_name=sf_name, cpu=self.cpu, seed=seed, verbosity=0)
+        v.set_receptor(receptor.receptor_pdbqt_path)
+        v.compute_vina_maps(center=list(box.center), box_size=list(box.size), force_even_voxels=True)
+        v.write_maps(map_prefix_filename=prefix_str, overwrite=True)
+        if metal_sites:
+            augment_vina_maps_for_metals(prefix_str, metal_sites)
+        return prefix_str, metal_sites
+
     def dock(
         self,
         receptor: PreparedReceptor,
@@ -188,8 +228,11 @@ class VinaDockingEngine(DockingEngine):
         reference_sdf: Optional[str | Path] = None,
         flex_residues: Optional[Sequence[str]] = None,
         enable_metal_coordination: Optional[bool] = None,
+        scoring_function: str = "vina",
+        precomputed_maps_prefix: Optional[str | Path] = None,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> DockingResult:
+        sf_name = "vinardo" if str(scoring_function).lower() == "vinardo" else "vina"
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         docked_pdbqt_path = out_dir / f"{receptor.pdb_id.lower()}_{ligand.name}_docked.pdbqt"
@@ -213,6 +256,7 @@ class VinaDockingEngine(DockingEngine):
                 rigid_pdbqt, box_center=box.center, box_size=box.size
             )
         use_metal_coord = bool(metal_sites)
+        maps_prefix_str = str(precomputed_maps_prefix) if (precomputed_maps_prefix and not flex_pdbqt) else None
 
         t0 = time.perf_counter()
         energies: Sequence[Sequence[float]]
@@ -228,12 +272,21 @@ class VinaDockingEngine(DockingEngine):
                 progress_callback=progress_callback,
                 flex_pdbqt=flex_pdbqt,
                 use_metal_coord=use_metal_coord,
+                scoring_function=sf_name,
+                precomputed_maps_prefix=maps_prefix_str,
             )
         else:
-            if use_metal_coord:
+            if maps_prefix_str:
+                v = Vina(sf_name=sf_name, cpu=self.cpu, seed=seed, verbosity=0)
+                v.load_maps(map_prefix_filename=maps_prefix_str)
+                v.set_ligand_from_file(ligand.pdbqt_path)
+                v.dock(exhaustiveness=exhaustiveness, n_poses=n_poses)
+                energies = v.energies(n_poses=n_poses)
+                v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
+            elif use_metal_coord:
                 with tempfile.TemporaryDirectory() as td:
                     prefix = str(Path(td) / "metal_rec")
-                    v_init = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
+                    v_init = Vina(sf_name=sf_name, cpu=self.cpu, seed=seed, verbosity=0)
                     if flex_pdbqt:
                         v_init.set_receptor(rigid_pdbqt, flex_pdbqt)
                     else:
@@ -245,7 +298,7 @@ class VinaDockingEngine(DockingEngine):
                     v_init.write_maps(map_prefix_filename=prefix, overwrite=True)
                     augment_vina_maps_for_metals(prefix, metal_sites)
 
-                    v = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
+                    v = Vina(sf_name=sf_name, cpu=self.cpu, seed=seed, verbosity=0)
                     if flex_pdbqt:
                         v.set_receptor(flex_pdbqt_filename=flex_pdbqt)
                     v.load_maps(map_prefix_filename=prefix)
@@ -254,7 +307,7 @@ class VinaDockingEngine(DockingEngine):
                     energies = v.energies(n_poses=n_poses)
                     v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
             else:
-                v = Vina(sf_name="vina", cpu=self.cpu, seed=seed, verbosity=0)
+                v = Vina(sf_name=sf_name, cpu=self.cpu, seed=seed, verbosity=0)
                 if flex_pdbqt:
                     v.set_receptor(rigid_pdbqt, flex_pdbqt)
                 else:
@@ -266,7 +319,7 @@ class VinaDockingEngine(DockingEngine):
                 v.write_poses(str(docked_pdbqt_path), n_poses=n_poses, overwrite=True)
 
         if progress_callback is not None:
-            progress_callback(0.96, "Meeko SDF 복원 및 RMSD 계산 중...")
+            progress_callback(0.96, "Reconstructing SDF & computing RMSD...")
 
         pdbqt_text = docked_pdbqt_path.read_text(encoding="utf-8")
         vina_rmsds: List[tuple[float, float]] = []
@@ -352,9 +405,9 @@ class VinaDockingEngine(DockingEngine):
 
         elapsed = round(time.perf_counter() - t0, 2)
         if progress_callback is not None:
-            progress_callback(1.0, f"도킹 완료! ({elapsed:.2f}s)")
+            progress_callback(1.0, f"Docking complete ({elapsed:.2f}s)")
 
-        engine_tags = [self.name]
+        engine_tags = ["autodock_vinardo" if sf_name == "vinardo" else self.name]
         if use_metal_coord:
             engine_tags.append("metal_tz")
         if applied_flex:

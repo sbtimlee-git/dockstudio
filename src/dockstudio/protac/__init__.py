@@ -12,13 +12,21 @@ from .linker import (
     join_warheads_with_linker,
     match_warheads_to_protac,
 )
-from .models import LinkerPreset, TernaryComplexPose, TernaryDockingResult
-from .pipeline import PROTACDockingPipeline
+from .models import (
+    LinkerPreset,
+    LinkerScreeningItem,
+    LinkerScreeningResult,
+    TernaryComplexPose,
+    TernaryDockingResult,
+)
+from .pipeline import PROTACDockingPipeline, screen_protac_linkers
 
 __all__ = [
     "BUILTIN_LINKERS",
     "LigandPartContact",
     "LinkerPreset",
+    "LinkerScreeningItem",
+    "LinkerScreeningResult",
     "MZ1_SMILES",
     "PROTACDockingPipeline",
     "TernaryComplexPose",
@@ -31,4 +39,5 @@ __all__ = [
     "join_warheads_with_linker",
     "match_warheads_to_protac",
     "prepare_5t35_example",
+    "screen_protac_linkers",
 ]

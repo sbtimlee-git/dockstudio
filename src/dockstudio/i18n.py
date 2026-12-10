@@ -36,7 +36,7 @@ def get_nav_items(lang: Optional[str] = None) -> List[Tuple[str, str]]:
             ("tab4", "4. Batch Screening"),
             ("tab5", "5. PPI Analysis"),
             ("tab6", "6. PROTAC Ternary"),
-            ("tab7", "7. MD & Roadmap"),
+            ("tab7", "7. MD & Trajectory"),
         ]
     return [
         ("tab1", "1. PDB 검색 / 업로드"),
@@ -45,7 +45,7 @@ def get_nav_items(lang: Optional[str] = None) -> List[Tuple[str, str]]:
         ("tab4", "4. 배치 스크리닝 (다중 분자)"),
         ("tab5", "5. PPI 분석"),
         ("tab6", "6. PROTAC 삼중복합체"),
-        ("tab7", "7. MD & 확장 로드맵"),
+        ("tab7", "7. MD & 궤적 분석"),
     ]
 
 
@@ -123,6 +123,25 @@ def get_changelog_rows(lang: Optional[str] = None) -> List[Dict[str, str]]:
     """Return localized changelog rows for the Start Page."""
     is_en = (lang or get_lang()) == LANG_EN
     entries = [
+        (
+            "Phase 6",
+            "pH 7.4 대표 미소상태·ZBG 보정 · Vinardo · 배치 맵 재사용 · PROTAC 다중 링커 스크리닝 · OpenMM 측쇄 완화 · MD 궤적 분석기",
+            (
+                "Dimorphite-DL pH 7.4 대표 이온화 선택 보정(피페라진/디아민 생리적 q=+1 우선) 및 금속효소 ZBG 탈양성자화(설폰아미드/하이드록사메이트/티올) 지원, "
+                "Vina / Vinardo 스코어링 함수 선택기, 배치 스크리닝 단일 패스 그리드 맵 재사용(2~5× 가속) 및 Metal-TZ 지원, "
+                "Tab 6 PROTAC 다중 링커 일괄 스크리닝(공유 Holo-PPI 풀 + 랭킹 비교표 + 원클릭 3D 전환), "
+                "Tab 5/6 OpenMM OBC2 인터페이스 측쇄 국소 완화(강체 충돌 해소), "
+                "Tab 7 순수 Python/NumPy MD 궤적 분석기(.pdb+.dcd 및 다중 프레임 .pdb → Backbone/Ligand RMSD · Cα RMSF · H-bond 점유율) 추가."
+            ),
+            "pH 7.4 Microstate & ZBG Fix · Vinardo · Batch Map Reuse · PROTAC Multi-Linker Screen · OpenMM Interface Refine · MD Trajectory Analyzer",
+            (
+                "Physiological pH 7.4 dominant microstate fix (mono-protonated q=+1 for piperazines/diamines) + metalloenzyme ZBG deprotonation "
+                "(sulfonamide/hydroxamate/thiolate), Vina/Vinardo scoring selector, single-pass batch grid-map reuse (2–5× faster) with Metal-TZ, "
+                "Tab 6 PROTAC multi-linker batch screening (shared Holo-PPI pool + ranked table + 3D inspection), "
+                "Tab 5/6 OpenMM OBC2 local interface side-chain refinement, and Tab 7 zero-dependency MD trajectory analyzer "
+                "(.pdb+.dcd & multi-MODEL .pdb → Backbone/Ligand RMSD, Cα RMSF & H-bond occupancy)."
+            ),
+        ),
         (
             "Phase 5",
             "금속효소 배위 TZ 스코어링 · 유연 측쇄 자유도(DOF) 가드 · 로컬 OpenMM MD & Colab GPU 브리지",

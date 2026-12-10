@@ -236,7 +236,7 @@ def test_i18n_kr_en_helpers() -> None:
     assert all(not hangul.search(lbl) for _, lbl in en_nav)
 
     en_log = get_changelog_rows(LANG_EN)
-    assert en_log[0]["Phase"] == "Phase 5"
+    assert en_log[0]["Phase"] == "Phase 6"
     assert all(not hangul.search(str(v)) for row in en_log for v in row.values())
 
     assert not hangul.search(get_tab7_markdown(LANG_EN))

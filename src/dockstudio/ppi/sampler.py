@@ -82,6 +82,8 @@ class PPIDockingEngine:
         seed: int = 42,
         reference_b_pdb: Optional[str | Path] = None,
         reference_b_chains: Optional[List[str]] = None,
+        refine_top_k: int = 0,
+        refine_max_iterations: int = 60,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> PPIDockingResult:
         """Sample, refine, and cluster Protein A (+Warhead A) and Protein B (+Warhead B) complexes."""
@@ -324,9 +326,50 @@ class PPIDockingEngine:
                 )
             )
 
+        # Optional Stage 4: OpenMM OBC2 local interface side-chain refinement on Top-K clusters
+        if refine_top_k and refine_top_k > 0 and poses:
+            from dockstudio.ppi.refine import refine_complex_interface_openmm
+
+            k_ref = min(int(refine_top_k), len(poses))
+            for i_ref in range(k_ref):
+                pose = poses[i_ref]
+                if not pose.complex_pdb_path:
+                    continue
+                if progress_callback:
+                    progress_callback(
+                        0.93 + 0.06 * (i_ref / max(1, k_ref)),
+                        f"OpenMM OBC2 interface refinement ({i_ref + 1}/{k_ref})...",
+                    )
+                ref_out = out_dir / f"ppi_complex_rank{pose.rank}_refined.pdb"
+                res = refine_complex_interface_openmm(
+                    complex_pdb_path=pose.complex_pdb_path,
+                    output_pdb_path=ref_out,
+                    chain_a_id="A",
+                    chain_b_id="B",
+                    warhead_a_sdf=warhead_a_sdf,
+                    warhead_b_sdf=pose.transformed_ligand_b_sdf_path,
+                    exit_distance_a=pose.metrics.exit_distance_a,
+                    max_iterations=refine_max_iterations,
+                )
+                if res.refined:
+                    e_delta = (
+                        round(res.energy_after_kcal_mol - res.energy_before_kcal_mol, 1)
+                        if (res.energy_before_kcal_mol is not None and res.energy_after_kcal_mol is not None)
+                        else None
+                    )
+                    poses[i_ref] = pose.model_copy(
+                        update={
+                            "complex_pdb_path": res.output_pdb_path,
+                            "metrics": res.updated_metrics or pose.metrics,
+                            "interface_refined": True,
+                            "clashes_before_refine": res.clashes_before,
+                            "energy_delta_kcal_mol": e_delta,
+                        }
+                    )
+
         elapsed = round(time.perf_counter() - t0, 2)
         if progress_callback:
-            progress_callback(1.0, f"PPI 도킹 완료! ({len(poses)}개 클러스터, {elapsed:.1f}s)")
+            progress_callback(1.0, f"PPI docking done ({len(poses)} clusters, {elapsed:.1f}s)")
 
         return PPIDockingResult(
             engine=self.name,

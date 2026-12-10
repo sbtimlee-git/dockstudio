@@ -5,6 +5,7 @@ from .models import (
     PPIDockingResult,
     PPIInterfaceMetrics,
 )
+from .refine import InterfaceRefinementResult, refine_complex_interface_openmm
 from .sampler import PPIDockingEngine
 from .scoring import (
     ProteinStructure,
@@ -16,6 +17,7 @@ from .scoring import (
 
 __all__ = [
     "ExitVectorConstraint",
+    "InterfaceRefinementResult",
     "PPIContact",
     "PPIDockingEngine",
     "PPIDockingPose",
@@ -25,5 +27,6 @@ __all__ = [
     "evaluate_ppi_interface",
     "extract_chain_pdb",
     "load_protein_structure",
+    "refine_complex_interface_openmm",
     "write_complex_pdb",
 ]

@@ -33,6 +33,9 @@ class TernaryComplexPose(BaseModel):
     warhead_b_transformed_sdf_path: Optional[str] = None
     l_rmsd_a: Optional[float] = None
     protac_rmsd_a: Optional[float] = None
+    interface_refined: bool = False
+    clashes_before_refine: Optional[int] = None
+    energy_delta_kcal_mol: Optional[float] = None
 
 
 class TernaryDockingResult(BaseModel):
@@ -45,3 +48,33 @@ class TernaryDockingResult(BaseModel):
     n_ppi_clusters: int = 0
     elapsed_seconds: float = 0.0
     poses: List[TernaryComplexPose] = Field(default_factory=list)
+
+
+class LinkerScreeningItem(BaseModel):
+    rank: int = 0
+    linker_name: str
+    linker_smiles: str
+    min_span_a: float = 0.0
+    max_span_a: float = 0.0
+    protac_smiles: str = ""
+    status: str = "ok"  # "ok" | "no_fit" | "error"
+    best_ternary_score: Optional[float] = None
+    best_ppi_score: Optional[float] = None
+    best_linker_strain_kcal_mol: Optional[float] = None
+    best_linker_clashes: Optional[int] = None
+    best_exit_dist_a: Optional[float] = None
+    n_fitted_poses: int = 0
+    elapsed_seconds: float = 0.0
+    error: Optional[str] = None
+    result: Optional[TernaryDockingResult] = None
+
+
+class LinkerScreeningResult(BaseModel):
+    poi_pdb: str
+    e3_pdb: str
+    warhead_a_sdf: str
+    warhead_b_sdf: str
+    n_ppi_sampled: int = 0
+    n_ppi_clusters: int = 0
+    elapsed_seconds: float = 0.0
+    items: List[LinkerScreeningItem] = Field(default_factory=list)

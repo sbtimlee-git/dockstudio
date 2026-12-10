@@ -32,6 +32,7 @@ def dock_multi_pocket(
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
     enable_metal_coordination: Optional[bool] = None,
+    scoring_function: str = "vina",
     reference_sdf: Optional[str | Path] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> DockingResult:
@@ -53,7 +54,7 @@ def dock_multi_pocket(
         if progress_callback:
             progress_callback(
                 (idx - 1) / len(chosen),
-                f"포켓 #{pocket.rank} 도킹 중 ({idx}/{len(chosen)}, Druggability {pocket.druggability_score:.2f})...",
+                f"Docking Pocket #{pocket.rank} ({idx}/{len(chosen)}, Druggability {pocket.druggability_score:.2f})...",
             )
         box = DockingBox(
             center=pocket.center,
@@ -74,6 +75,7 @@ def dock_multi_pocket(
             reference_sdf=reference_sdf,
             flex_residues=flex_residues,
             enable_metal_coordination=enable_metal_coordination,
+            scoring_function=scoring_function,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         summary_rows.append(
@@ -96,7 +98,7 @@ def dock_multi_pocket(
     best_result.multi_pocket_summary = summary_rows
     best_result.elapsed_seconds = round(time.perf_counter() - t0, 2)
     if progress_callback:
-        progress_callback(1.0, f"다중 포켓 탐색 완료! 최적 ΔG = {best_aff:.2f} kcal/mol ({best_result.elapsed_seconds:.1f}s)")
+        progress_callback(1.0, f"Multi-pocket complete! Best ΔG = {best_aff:.2f} kcal/mol ({best_result.elapsed_seconds:.1f}s)")
     return best_result
 
 
@@ -123,7 +125,6 @@ def prepare_nmr_ensemble(
     out_root = Path(work_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
-    # First ensure file is downloaded / inspected via model 1
     first_rec = prepare_receptor(
         pdb_id_or_path=pdb_id_or_path,
         work_dir=out_root / "model_1",
@@ -148,7 +149,7 @@ def prepare_nmr_ensemble(
         if progress_callback:
             progress_callback(
                 0.05 + 0.35 * ((idx - 1) / len(chosen)),
-                f"NMR 모델 {m_id}/{num_models} 전처리 중 ({idx}/{len(chosen)})...",
+                f"Preparing NMR Model {m_id}/{num_models} ({idx}/{len(chosen)})...",
             )
         if m_id == 1:
             receptors.append((f"Model #{m_id}", first_rec))
@@ -177,6 +178,7 @@ def dock_ensemble(
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
     enable_metal_coordination: Optional[bool] = None,
+    scoring_function: str = "vina",
     reference_sdf_resolver: Optional[Callable[[PreparedReceptor], Optional[str]]] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> DockingResult:
@@ -197,7 +199,7 @@ def dock_ensemble(
         if progress_callback:
             progress_callback(
                 0.40 + 0.58 * ((idx - 1) / len(receptors)),
-                f"Ensemble 도킹 중: {label} ({idx}/{len(receptors)})...",
+                f"Ensemble docking: {label} ({idx}/{len(receptors)})...",
             )
         if box_resolver is not None:
             box = box_resolver(rec)
@@ -220,6 +222,7 @@ def dock_ensemble(
             reference_sdf=ref_sdf,
             flex_residues=flex_residues,
             enable_metal_coordination=enable_metal_coordination,
+            scoring_function=scoring_function,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         summary_rows.append(
@@ -242,7 +245,7 @@ def dock_ensemble(
     best_result.ensemble_summary = summary_rows
     best_result.elapsed_seconds = round(time.perf_counter() - t0, 2)
     if progress_callback:
-        progress_callback(1.0, f"Ensemble 도킹 완료! 최적 {summary_rows[0]['conformation']} (ΔG={best_aff:.2f} kcal/mol)")
+        progress_callback(1.0, f"Ensemble complete! Best {summary_rows[0]['conformation']} (ΔG={best_aff:.2f} kcal/mol)")
     return best_result
 
 
@@ -259,11 +262,15 @@ def dock_multi_microstate(
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
     enable_metal_coordination: Optional[bool] = None,
+    scoring_function: str = "vina",
+    include_metal_zbg: bool = False,
     reference_sdf: Optional[str | Path] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> Tuple[DockingResult, PreparedLigand, List[Dict[str, object]]]:
-    """Dock top Dimorphite-DL pH microstates and return the best-scoring ionization state + summary."""
-    states = enumerate_ph_microstates(input_smiles, ph=ph, max_states=max_states)
+    """Dock top Dimorphite-DL pH microstates (and optional metal ZBG states) and return the best ionization state."""
+    states = enumerate_ph_microstates(
+        input_smiles, ph=ph, max_states=max_states, include_metal_zbg=include_metal_zbg
+    )
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     engine = VinaDockingEngine()
@@ -277,7 +284,7 @@ def dock_multi_microstate(
         if progress_callback:
             progress_callback(
                 (idx - 1) / len(states),
-                f"pH {ph:.1f} 미소상태 #{idx}/{len(states)} (q={int(st['net_charge']):+d}) 도킹 중...",
+                f"Docking pH {ph:.1f} microstate #{idx}/{len(states)} (q={int(st['net_charge']):+d})...",
             )
         lig = prepare_ligand_from_smiles(
             smiles=input_smiles,
@@ -299,12 +306,14 @@ def dock_multi_microstate(
             reference_sdf=reference_sdf,
             flex_residues=flex_residues,
             enable_metal_coordination=enable_metal_coordination,
+            scoring_function=scoring_function,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         rows.append(
             {
                 "state_idx": idx,
                 "net_charge": lig.net_charge,
+                "note": st.get("zbg_note", ""),
                 "smiles": lig.smiles,
                 "top1_affinity_kcal_mol": top1_aff,
                 "top1_rmsd": res.poses[0].rmsd_to_reference if res.poses else None,
@@ -318,5 +327,5 @@ def dock_multi_microstate(
     assert best_res is not None and best_lig is not None
     rows.sort(key=lambda r: float(r["top1_affinity_kcal_mol"]))
     if progress_callback:
-        progress_callback(1.0, f"다중 미소상태 도킹 완료! 최적 q={best_lig.net_charge:+d} (ΔG={best_aff:.2f})")
+        progress_callback(1.0, f"Multi-microstate complete! Best q={best_lig.net_charge:+d} (ΔG={best_aff:.2f})")
     return best_res, best_lig, rows
