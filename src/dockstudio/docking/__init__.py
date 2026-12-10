@@ -15,6 +15,11 @@ from .ensemble import (
     prepare_nmr_ensemble,
     select_representative_model_indices,
 )
+from .metal_maps import (
+    augment_vina_maps_for_metals,
+    detect_metal_coordination_sites,
+    measure_metal_ligand_coordination,
+)
 from .ppi_stub import PPIDockingEngineStub
 from .vina_engine import VinaDockingEngine
 
@@ -26,9 +31,12 @@ __all__ = [
     "PPIDockingEngineStub",
     "ProgressCallback",
     "VinaDockingEngine",
+    "augment_vina_maps_for_metals",
+    "detect_metal_coordination_sites",
     "dock_ensemble",
     "dock_multi_microstate",
     "dock_multi_pocket",
+    "measure_metal_ligand_coordination",
     "parse_csv_candidates",
     "parse_sdf_candidates",
     "parse_smiles_text",

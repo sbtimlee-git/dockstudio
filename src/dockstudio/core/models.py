@@ -89,5 +89,7 @@ class DockingResult(BaseModel):
     elapsed_seconds: float = 0.0
     flexible_residues: List[str] = Field(default_factory=list)
     flex_receptor_pdb_path: Optional[str] = None
+    metal_coordination_active: bool = False
+    metal_coordination_info: List[Dict[str, object]] = Field(default_factory=list)
     ensemble_summary: Optional[List[Dict[str, object]]] = None
     multi_pocket_summary: Optional[List[Dict[str, object]]] = None

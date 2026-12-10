@@ -20,6 +20,7 @@ from dockstudio.docking import (
     BatchCandidateInput,
     BatchDockingSummary,
     VinaDockingEngine,
+    detect_metal_coordination_sites,
     dock_ensemble,
     dock_multi_microstate,
     dock_multi_pocket,
@@ -37,11 +38,18 @@ from dockstudio.ligand import (
     prepare_ligand_from_smiles,
     recommended_exhaustiveness,
 )
-from dockstudio.md import build_md_export_bundle, extract_single_pose_sdf
-from dockstudio.md.export import OPENMM_MD_TEMPLATE
+from dockstudio.md import (
+    OPENMM_MD_TEMPLATE,
+    build_colab_md_notebook_json,
+    build_md_export_bundle,
+    extract_single_pose_sdf,
+    generate_openmm_md_snapshots,
+    load_ensemble_from_structures,
+)
 from dockstudio.pdb import (
     DetectedPocket,
     detect_binding_pockets,
+    evaluate_torsion_budget,
     inspect_pdb_ligands,
     inspect_structure_metadata,
     list_pocket_flexible_candidates,
@@ -935,6 +943,16 @@ def render_home_page() -> None:
     st.subheader("업데이트 내역")
     changelog_rows = [
         {
+            "단계": "Phase 5",
+            "주요 업데이트": "금속효소 배위 TZ 스코어링 · 유연 측쇄 자유도(DOF) 가드 · 로컬 OpenMM MD & Colab GPU 브리지",
+            "상세 내용": (
+                "AutoDock4Zn 방식 방향성 금속 배위(TZ) 그리드 보강으로 Zn/Fe/Cu/Mg/Mn 금속효소 킬레이션 도킹 정밀도 대폭 개선, "
+                "유연 측쇄(--flex) 선택 시 리간드+측쇄 총 회전 자유도(DOF) 실시간 계산 및 >16 경고·exhaustiveness 가이드 추가, "
+                "로컬 OpenMM AMBER14+OBC2 단기 MD 컨포머 자동 생성기·다중 프레임 MD(.pdb)/Boltz-2/Chai-1/AF3 스냅샷 로더·"
+                "Google Colab 원클릭 GPU MD 노트북(.ipynb) 번들 탑재."
+            ),
+        },
+        {
             "단계": "Phase 4",
             "주요 업데이트": "체인·금속이온·NMR 모델 전처리, Druggability 포켓, 유연 측쇄(--flex) & Ensemble 도킹",
             "상세 내용": (
@@ -1612,19 +1630,37 @@ def main() -> None:
 
             active_box: DockingBox = st.session_state.get("docking_box") or rec.suggested_box
 
-            # P1: Flexible Side-Chain Docking (--flex)
+            # Phase 5: AutoDock4Zn-style Directional Metal Coordination (TZ) Mode
+            detected_metal_sites = detect_metal_coordination_sites(
+                rec.receptor_pdbqt_path,
+                box_center=active_box.center,
+                box_size=active_box.size,
+            )
+            use_metal_coord: Optional[bool] = None
+            if detected_metal_sites:
+                metal_summary_str = ", ".join(
+                    f"{m['label']} (단백질 배위 {m['protein_donors']}개)"
+                    for m in detected_metal_sites
+                )
+                use_metal_coord = st.checkbox(
+                    f"🧲 금속 배위 TZ 스코어링 활성화 (AutoDock4Zn 방식 · 박스 내 탐지: {metal_summary_str})",
+                    value=True,
+                    help="활성 부위 촉매 금속 이온(Zn²⁺/Fe/Cu/Mg/Mn 등)의 열린 배위 자리에 방향성 킬레이션 에너지 우물을 추가합니다.",
+                )
+
+            # P1 + Phase 5: Flexible Side-Chain Docking (--flex) + Live Torsion Budget Guard
             selected_flex_residues: List[str] = []
             with st.expander("🤸 유연 측쇄 도킹 (Flexible Side-Chains, Cryptic/유도적합 대응)", expanded=False):
                 st.caption(
-                    "AutoDock Vina 네이티브 `--flex` 모드로 포켓 주변 핵심 잔기 1~6개의 측쇄를 회전 허용합니다 "
-                    "(예: IL-2 Cryptic 포켓 `A:ARG38, A:MET39, A:PHE42, A:TYR45`)."
+                    "AutoDock Vina 네이티브 `--flex` 모드로 포켓 주변 핵심 잔기 1~4개의 측쇄를 회전 허용합니다 "
+                    "(예: IL-2 Cryptic 포켓 `A:PHE42, A:MET39, A:TYR45`)."
                 )
                 flex_cands = list_pocket_flexible_candidates(
                     rec.receptor_pdb_path, center=active_box.center, radius_a=7.5, max_residues=14
                 )
                 cand_labels = [str(c["label"]) for c in flex_cands]
                 chosen_flex = st.multiselect(
-                    "포켓 주변 유연 측쇄 선택 (최대 6개 권장)",
+                    "포켓 주변 유연 측쇄 선택 (총 회전 자유도 ≤ 16 권장)",
                     options=cand_labels,
                     default=[],
                     help="거리가 가깝고 부피가 큰 측쇄(PHE/TYR/TRP/ARG/MET/LYS 등) 순으로 자동 정렬됩니다.",
@@ -1636,10 +1672,30 @@ def main() -> None:
                 manual_list = [s.strip() for s in re.split(r"[,\s]+", manual_flex_txt) if s.strip()]
                 selected_flex_residues = list(dict.fromkeys(chosen_flex + manual_list))
                 if selected_flex_residues:
-                    st.info(f"유연 측쇄 활성화 ({len(selected_flex_residues)}개): `{', '.join(selected_flex_residues)}`")
+                    lig_rot = lig.num_rotatable_bonds if lig is not None else 0
+                    t_budget = evaluate_torsion_budget(
+                        ligand_rot_bonds=lig_rot,
+                        flex_residues=selected_flex_residues,
+                        receptor_pdb=rec.receptor_pdb_path,
+                    )
+                    per_res_txt = ", ".join(
+                        f"{r['label']} (+{r['torsions']})" for r in t_budget["per_residue"]
+                    )
+                    st.caption(
+                        f"선택 측쇄 자유도 분해: `{per_res_txt}` · "
+                        f"**총 회전 자유도(DOF) = {t_budget['total_torsions']}개** "
+                        f"(리간드 {t_budget['ligand_torsions']} + 측쇄 {t_budget['flex_torsions']}) · "
+                        f"권장 exhaustiveness: `{t_budget['recommended_exhaustiveness']}`"
+                    )
+                    if t_budget["level"] == "high":
+                        st.error(f"🚨 {t_budget['message']}")
+                    elif t_budget["level"] == "caution":
+                        st.warning(f"⚠️ {t_budget['message']}")
+                    else:
+                        st.success(f"✅ {t_budget['message']}")
 
-            # P1 + P2: Advanced Docking Modes (Multi-Pocket Apo, NMR/MD Ensemble, Multi-Microstate)
-            with st.expander("🧭 고급 탐색 모드 (Apo 다중 포켓 · NMR/MD Ensemble · 다중 pH 미소상태)", expanded=False):
+            # P1 + P2 + Phase 5: Advanced Docking Modes (Multi-Pocket Apo, NMR/OpenMM-MD/Boltz-2 Ensemble, Multi-Microstate)
+            with st.expander("🧭 고급 탐색 모드 (Apo 다중 포켓 · NMR/로컬 MD/Boltz-2 Ensemble · 다중 pH 미소상태)", expanded=False):
                 adv_t1, adv_t2, adv_t3 = st.tabs(["🔎 Apo 다중 포켓 탐색", "🧬 Ensemble 도킹 (NMR / MD·Boltz-2)", "⚗️ 다중 pH 미소상태"])
 
                 with adv_t1:
@@ -1649,26 +1705,57 @@ def main() -> None:
 
                 with adv_t2:
                     st.caption(
-                        "NMR 다중 모델(예: 1Z1M 24모델) 또는 직접 업로드한 MD/Boltz-2/AlphaFold3 스냅샷 여러 개에 "
-                        "동일 리간드를 일괄 도킹해 최적 컨포메이션을 선별합니다."
+                        "NMR 다중 모델(예: 1Z1M 24모델), 로컬 OpenMM 암묵 용매(GBn2) 단기 MD 이완 스냅샷, "
+                        "또는 외부 MD 궤적(.pdb 다중 프레임)·Boltz-2/Chai-1/AlphaFold3 예측 구조들에 일괄 도킹해 최적 컨포메이션을 선별합니다."
                     )
                     ens_mode = st.radio(
                         "Ensemble 입력 소스",
-                        options=["현재 구조의 NMR 다중 모델 자동 추출", "다중 PDB/mmCIF 스냅샷 직접 업로드"],
-                        horizontal=True,
+                        options=[
+                            "현재 구조의 NMR 다중 모델 자동 추출",
+                            "로컬 OpenMM 단기 MD 컨포머 자동 생성 (OBC2 암묵 용매)",
+                            "외부 MD 궤적(.pdb) · Boltz-2/Chai-1/AF3 스냅샷 업로드",
+                        ],
+                        horizontal=False,
                         key="ens_mode",
                     )
-                    ens_max_models = st.slider("탐색 모델 수", min_value=2, max_value=12, value=min(6, max(2, rec.num_models)), key="ens_max_m")
-                    ens_uploads = (
-                        st.file_uploader(
-                            "스냅샷 구조 업로드 (.pdb / .cif 복수 선택)",
+                    ens_max_models = 4
+                    md_n_snaps = 3
+                    md_steps = 125
+                    md_temp_k = 330.0
+                    ens_uploads = None
+
+                    if ens_mode.startswith("현재"):
+                        ens_max_models = st.slider(
+                            "추출할 NMR 대표 모델 수",
+                            min_value=2,
+                            max_value=12,
+                            value=min(6, max(2, rec.num_models)),
+                            key="ens_max_m",
+                        )
+                    elif ens_mode.startswith("로컬"):
+                        st.info(
+                            "CPU에서 OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff · 4 fs HMR)로 Cα 약한 구속 조건 하에 "
+                            "단기 Langevin MD를 돌려 포켓 루프와 측쇄가 이완된 컨포머를 빠르게 생성합니다."
+                        )
+                        mc1, mc2, mc3 = st.columns(3)
+                        md_n_snaps = mc1.slider("생성 스냅샷 수", min_value=2, max_value=6, value=3, key="md_n_snaps")
+                        md_steps = mc2.slider("스냅샷당 MD 스텝 (4 fs/step)", min_value=50, max_value=300, value=125, step=25, key="md_steps")
+                        md_temp_k = mc3.slider("시뮬레이션 온도 (K)", min_value=300, max_value=360, value=330, step=10, key="md_temp")
+                    else:
+                        ens_max_models = st.slider(
+                            "다중 프레임 PDB 파일당 최대 추출 프레임 수",
+                            min_value=2,
+                            max_value=12,
+                            value=6,
+                            key="ens_max_ext",
+                        )
+                        ens_uploads = st.file_uploader(
+                            "외부 MD 궤적 1개(다중 MODEL .pdb) 또는 Boltz-2/Chai-1/AF3 스냅샷 여러 개 업로드 (.pdb / .cif)",
                             type=["pdb", "cif", "mmcif"],
                             accept_multiple_files=True,
                             key="ens_files",
                         )
-                        if ens_mode.startswith("다중")
-                        else None
-                    )
+
                     ens_box_mode = st.radio(
                         "각 컨포메이션의 도킹 박스 기준",
                         options=["현재 지정된 Docking Box 유지", "각 모델마다 Apo 1순위 포켓 자동 탐지"],
@@ -1725,6 +1812,7 @@ def main() -> None:
                     seed=int(seed),
                     reference_sdf=rec.reference_ligand_sdf_path,
                     flex_residues=selected_flex_residues or None,
+                    enable_metal_coordination=use_metal_coord,
                     progress_callback=_on_progress,
                 )
                 st.session_state["docking_result"] = result
@@ -1755,6 +1843,7 @@ def main() -> None:
                         n_poses=int(n_poses),
                         seed=int(seed),
                         flex_residues=selected_flex_residues or None,
+                        enable_metal_coordination=use_metal_coord,
                         reference_sdf=rec.reference_ligand_sdf_path,
                         progress_callback=_on_mp_prog,
                     )
@@ -1772,7 +1861,10 @@ def main() -> None:
                 ens_receptors = []
                 if ens_mode.startswith("현재"):
                     if rec.num_models <= 1:
-                        st.warning("현재 구조는 단일 모델입니다. 다중 스냅샷 업로드 모드를 사용하거나 NMR PDB(예: 1Z1M)를 불러오세요.")
+                        st.warning(
+                            "현재 구조는 단일 모델입니다. '로컬 OpenMM 단기 MD 컨포머 자동 생성' 또는 "
+                            "'외부 MD/Boltz-2 스냅샷 업로드' 모드를 사용하거나 NMR PDB(예: 1Z1M)를 불러오세요."
+                        )
                     else:
                         ens_receptors = prepare_nmr_ensemble(
                             pdb_id_or_path=rec.raw_path,
@@ -1784,22 +1876,35 @@ def main() -> None:
                             keep_waters=rec.kept_waters,
                             progress_callback=_on_ens_prog,
                         )
+                elif ens_mode.startswith("로컬"):
+                    ens_receptors = [("Original (0.00 ps)", rec)] + generate_openmm_md_snapshots(
+                        receptor_pdb=rec.receptor_pdb_path,
+                        output_dir=WORK_ROOT / rec.pdb_id / "openmm_md_ensemble",
+                        n_snapshots=int(md_n_snaps),
+                        steps_per_snapshot=int(md_steps),
+                        temperature_k=float(md_temp_k),
+                        ph=rec.ph,
+                        keep_metals=bool(rec.kept_metals_cofactors),
+                        progress_callback=_on_ens_prog,
+                    )
                 elif ens_uploads:
                     up_dir = WORK_ROOT / rec.pdb_id / "uploaded_ensemble"
                     up_dir.mkdir(parents=True, exist_ok=True)
+                    saved_paths: List[Path] = []
                     for idx_u, uf in enumerate(ens_uploads, start=1):
-                        _on_ens_prog(0.05 + 0.35 * ((idx_u - 1) / len(ens_uploads)), f"스냅샷 {uf.name} 전처리 중...")
                         sf = up_dir / f"{idx_u:02d}_{re.sub(r'[^A-Za-z0-9._-]+', '_', uf.name)}"
                         sf.write_bytes(uf.getvalue())
-                        rec_u = prepare_receptor(
-                            pdb_id_or_path=sf,
-                            work_dir=up_dir / f"prep_{idx_u:02d}",
-                            ph=rec.ph,
-                            keep_metals=True,
-                        )
-                        ens_receptors.append((uf.name, rec_u))
+                        saved_paths.append(sf)
+                    ens_receptors = load_ensemble_from_structures(
+                        structure_paths=saved_paths,
+                        work_dir=up_dir / "prepared",
+                        max_frames_per_file=int(ens_max_models),
+                        ph=rec.ph,
+                        keep_metals=True,
+                        progress_callback=_on_ens_prog,
+                    )
                 else:
-                    st.warning("스냅샷 PDB/mmCIF 파일을 2개 이상 업로드해 주세요.")
+                    st.warning("다중 프레임 MD 궤적(`.pdb`) 1개 이상 또는 스냅샷(`.pdb`/`.cif`) 파일들을 업로드해 주세요.")
 
                 if ens_receptors:
                     use_fixed_box = ens_box_mode.startswith("현재")
@@ -1812,6 +1917,7 @@ def main() -> None:
                         n_poses=int(n_poses),
                         seed=int(seed),
                         flex_residues=selected_flex_residues or None,
+                        enable_metal_coordination=use_metal_coord,
                         progress_callback=_on_ens_prog,
                     )
                     st.session_state["docking_result"] = result
@@ -1837,6 +1943,7 @@ def main() -> None:
                     n_poses=int(n_poses),
                     seed=int(seed),
                     flex_residues=selected_flex_residues or None,
+                    enable_metal_coordination=use_metal_coord,
                     reference_sdf=rec.reference_ligand_sdf_path,
                     progress_callback=_on_ms_prog,
                 )
@@ -1863,6 +1970,19 @@ def main() -> None:
                 )
                 k3.metric("실행 시간", f"{res.elapsed_seconds:.2f} s")
 
+                if res.metal_coordination_active:
+                    if res.metal_coordination_info:
+                        mc_badges = []
+                        for mc in res.metal_coordination_info:
+                            d_val = mc.get("coord_dist_a")
+                            d_str = f"{float(d_val):.2f} Å" if d_val is not None else "N/A"
+                            flag = "✅ 직접 배위" if mc.get("coordinated") else "⚠️ 비배위"
+                            mc_badges.append(
+                                f"`{mc.get('label', mc.get('metal', 'METAL'))}` ↔ `{mc.get('closest_ligand_atom', '?')}` ({d_str} · {flag})"
+                            )
+                        st.info("🧲 금속 배위 TZ 스코어링 적용됨: " + " | ".join(mc_badges))
+                    else:
+                        st.info("🧲 금속 배위 TZ 스코어링 적용됨 (AutoDock4Zn 방향성 그리드 보강)")
                 if res.flexible_residues:
                     st.info(f"🤸 유연 측쇄 적용됨: `{', '.join(res.flexible_residues)}` (아래 3D 뷰어에 회전된 측쇄 반영)")
                 if res.multi_pocket_summary:
@@ -2991,18 +3111,38 @@ def main() -> None:
     # TAB 7: MD & Roadmap
     # ------------------------------------------------------------------
     elif active_page == "tab7":
-        st.subheader("OpenMM MD 확장 가이드 & 로드맵")
+        st.subheader("OpenMM MD · Colab GPU & Co-folding(Boltz-2 / Chai-1 / AF3) 연동")
         st.markdown(
             """
-- **저분자 & PROTAC 삼중복합체 OpenMM MD 연동 (`src/dockstudio/md/export.py`)**:
-  - 3번(단일 도킹), 4번(배치 스크리닝), 6번(PROTAC 삼중복합체) 탭에서 내려받은 `.zip` 번들에는
-    **전처리된 단백질 복합체(`receptor_prepared.pdb`) + 결합 차수·전하가 보존된 리간드/PROTAC(`ligand_pose.sdf`) + `run_openmm_md.py`**가 모두 들어 있습니다.
-  - GPU 환경(Google Colab GPU 또는 Linux GPU 워크스테이션)에서 압축을 풀고 `python run_openmm_md.py`를 실행하면 AMBER ff14SB + OpenFF Sage + TIP3P 용매화로 바로 MD 시뮬레이션을 시작할 수 있습니다.
-- **다음 확장 예정 (Phase 4)**:
-  - Google Colab 원클릭 실행 노트북(`.ipynb`) 번들 자동 포함
-  - MD 결과 궤적(`.pdb` + `.dcd`) 업로드 시 RMSD / RMSF 그래프 및 수소결합 유지율(%) 분석 탭
+- **1) 원클릭 OpenMM MD 번들 (3·4·6번 탭 `.zip` 내보내기)**:
+  - 모든 MD 번들(`.zip`)에는 **`receptor_prepared.pdb` + `ligand_pose.sdf` + `run_openmm_md.py` + `DockStudio_OpenMM_MD_Colab.ipynb`** 4개 파일이 자동 포함됩니다.
+  - **Google Colab GPU (T4/L4/A100)**에 `DockStudio_OpenMM_MD_Colab.ipynb`를 업로드하고 셀을 순서대로 실행하면 AMBER ff14SB + OpenFF Sage + TIP3P NPT MD 실행 후 Backbone RMSD 플롯과 **`md_ensemble_snapshots.pdb`(물 제거 다중 프레임)**를 자동 다운로드합니다.
+- **2) 대규모 백본 변형(DFG-flip · Helix-12 스위치 · 도메인 힌지) 대응 라운드트립**:
+  - **경량 로컬 완화 (CPU 15~35초)**: 3번 탭 → `🧭 고급 탐색 모드` → `🧬 Ensemble 도킹` → **로컬 OpenMM 단기 MD 컨포머 자동 생성 (OBC2 암묵 용매)**
+  - **대규모 백본 변형 (GPU MD / Co-folding)**:
+    1. 위 Colab MD 노트북에서 추출한 `md_ensemble_snapshots.pdb` (다중 `MODEL` 궤적), 또는 **Boltz-2 / Chai-1 / AlphaFold3**로 예측한 복수 구조(`.pdb`/`.cif`)를 준비합니다.
+    2. 3번 탭 → `🧬 Ensemble 도킹` → **외부 MD 궤적(.pdb) · Boltz-2/Chai-1/AF3 스냅샷 업로드**에 올리면 다중 프레임을 자동 분해·전처리해 일괄 도킹 및 최적 컨포메이션 선별을 수행합니다.
             """
         )
+
+        colab_nb_json = build_colab_md_notebook_json()
+        c_dl1, c_dl2 = st.columns(2)
+        c_dl1.download_button(
+            "📓 Google Colab GPU OpenMM MD 노트북 다운로드 (.ipynb)",
+            data=colab_nb_json.encode("utf-8"),
+            file_name="DockStudio_OpenMM_MD_Colab.ipynb",
+            mime="application/x-ipynb+json",
+            type="primary",
+            use_container_width=True,
+        )
+        c_dl2.download_button(
+            "🐍 독립 실행용 OpenMM MD 스크립트 다운로드 (`run_openmm_md.py`)",
+            data=OPENMM_MD_TEMPLATE.encode("utf-8"),
+            file_name="run_openmm_md.py",
+            mime="text/x-python",
+            use_container_width=True,
+        )
+
         with st.expander("자동 생성되는 OpenMM + OpenFF MD 스크립트 미리보기 (`run_openmm_md.py`)"):
             st.code(OPENMM_MD_TEMPLATE, language="python")
 

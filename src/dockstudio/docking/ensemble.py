@@ -31,6 +31,7 @@ def dock_multi_pocket(
     n_poses: int = 9,
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
+    enable_metal_coordination: Optional[bool] = None,
     reference_sdf: Optional[str | Path] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> DockingResult:
@@ -72,6 +73,7 @@ def dock_multi_pocket(
             seed=seed,
             reference_sdf=reference_sdf,
             flex_residues=flex_residues,
+            enable_metal_coordination=enable_metal_coordination,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         summary_rows.append(
@@ -174,6 +176,7 @@ def dock_ensemble(
     n_poses: int = 9,
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
+    enable_metal_coordination: Optional[bool] = None,
     reference_sdf_resolver: Optional[Callable[[PreparedReceptor], Optional[str]]] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> DockingResult:
@@ -216,6 +219,7 @@ def dock_ensemble(
             seed=seed,
             reference_sdf=ref_sdf,
             flex_residues=flex_residues,
+            enable_metal_coordination=enable_metal_coordination,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         summary_rows.append(
@@ -254,6 +258,7 @@ def dock_multi_microstate(
     n_poses: int = 9,
     seed: int = 42,
     flex_residues: Optional[Sequence[str]] = None,
+    enable_metal_coordination: Optional[bool] = None,
     reference_sdf: Optional[str | Path] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> Tuple[DockingResult, PreparedLigand, List[Dict[str, object]]]:
@@ -293,6 +298,7 @@ def dock_multi_microstate(
             seed=seed,
             reference_sdf=reference_sdf,
             flex_residues=flex_residues,
+            enable_metal_coordination=enable_metal_coordination,
         )
         top1_aff = res.poses[0].affinity_kcal_mol if res.poses else 0.0
         rows.append(

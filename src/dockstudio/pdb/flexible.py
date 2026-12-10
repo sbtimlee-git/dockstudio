@@ -352,3 +352,78 @@ def merge_flex_pose_into_receptor_pdb(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("".join(out_lines), encoding="utf-8")
     return out_path
+
+
+def _count_tree_branches(branch: BranchSpec) -> int:
+    _start, _leaves, children = branch
+    return 1 + sum(_count_tree_branches(c) for c in children)
+
+
+def count_sidechain_torsions(resname: str) -> int:
+    """Return the exact number of rotatable Vina side-chain torsions for a standard amino acid."""
+    spec = _SIDECHAIN_TREES.get(resname.strip().upper())
+    return _count_tree_branches(spec) if spec is not None else 0
+
+
+def evaluate_torsion_budget(
+    ligand_rot_bonds: int,
+    flex_residues: Sequence[str],
+    receptor_pdb: Optional[str | Path] = None,
+) -> Dict[str, object]:
+    """Compute total Vina rotatable DOF (ligand + flexible side chains) and advise on convergence/runtime."""
+    resname_lookup: Dict[Tuple[str, str], str] = {}
+    if receptor_pdb and Path(receptor_pdb).exists():
+        for ln in Path(receptor_pdb).read_text(encoding="utf-8", errors="replace").splitlines():
+            if ln.startswith("ATOM  "):
+                ch = ln[21:22].strip().upper() or "A"
+                rseq = ln[22:26].strip()
+                if (ch, rseq) not in resname_lookup:
+                    resname_lookup[(ch, rseq)] = ln[17:20].strip().upper()
+
+    per_res: List[Dict[str, object]] = []
+    flex_torsions = 0
+    for spec in flex_residues:
+        try:
+            ch, rseq = parse_residue_spec(spec)
+        except ValueError:
+            continue
+        m_name = re.search(r"([A-Za-z]{3})", spec.split(":")[-1])
+        rname = (m_name.group(1).upper() if m_name else resname_lookup.get((ch, rseq), "")).upper()
+        n_tor = count_sidechain_torsions(rname) if rname else 2
+        flex_torsions += n_tor
+        per_res.append({"label": f"{ch}:{rname}{rseq}" if rname else spec, "resname": rname, "torsions": n_tor})
+
+    total = int(ligand_rot_bonds) + int(flex_torsions)
+    heavy_res = [r["label"] for r in per_res if int(r["torsions"]) >= 4]
+
+    if total > 16:
+        level = "high"
+        rec_exh = 4
+        trim_hint = f" 특히 자유도가 큰 `{', '.join(heavy_res)}` 제외를 고려하세요." if heavy_res else ""
+        msg = (
+            f"총 회전 자유도가 {total}개(리간드 {ligand_rot_bonds} + 측쇄 {flex_torsions})로 권장 상한(16개)을 초과합니다. "
+            f"Vina 몬테카를로 수렴 저하 및 CPU 장시간 소요 위험이 높습니다.{trim_hint} "
+            "(유연 측쇄를 2~3개로 줄이거나 Ensemble 도킹을 권장합니다.)"
+        )
+    elif total > 12:
+        level = "caution"
+        rec_exh = 6
+        msg = (
+            f"총 회전 자유도 {total}개(리간드 {ligand_rot_bonds} + 측쇄 {flex_torsions}) — "
+            "중간 이상 복잡도입니다. 사무용 PC에서는 exhaustiveness 4~6이 적절합니다."
+        )
+    else:
+        level = "ok"
+        rec_exh = 8
+        msg = f"총 회전 자유도 {total}개(리간드 {ligand_rot_bonds} + 측쇄 {flex_torsions}) — 안정적인 탐색 범위입니다."
+
+    return {
+        "ligand_torsions": int(ligand_rot_bonds),
+        "flex_torsions": int(flex_torsions),
+        "total_torsions": total,
+        "per_residue": per_res,
+        "level": level,
+        "recommended_exhaustiveness": rec_exh,
+        "message": msg,
+    }
+

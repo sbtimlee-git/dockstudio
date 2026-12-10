@@ -1,9 +1,26 @@
 """Unit tests for Phase 4 upgrades: chain/metal/NMR prep, flexible side-chain PDBQT, microstates, complexity guard."""
 
+import io
+import json
+import zipfile
 from pathlib import Path
 
+from rdkit import Chem
+from rdkit.Chem import AllChem
+
+from dockstudio.docking import (
+    augment_vina_maps_for_metals,
+    detect_metal_coordination_sites,
+)
 from dockstudio.ligand import enumerate_ph_microstates, recommended_exhaustiveness
+from dockstudio.md import (
+    build_colab_md_notebook_json,
+    build_md_export_bundle,
+    load_ensemble_from_structures,
+)
 from dockstudio.pdb import (
+    count_sidechain_torsions,
+    evaluate_torsion_budget,
     inspect_structure_metadata,
     prepare_receptor,
     split_receptor_pdbqt_flexible,
@@ -98,3 +115,100 @@ def test_microstates_and_complexity_guard() -> None:
     assert exh_low == 8 and warn_low is None
     exh_high, warn_high = recommended_exhaustiveness(16)
     assert exh_high == 4 and warn_high is not None
+
+
+def test_metal_coordination_tz_detection_and_map_augmentation(tmp_path: Path) -> None:
+    # Synthetic tetrahedral Zn at origin coordinated by 3 His NE2 atoms in -z hemisphere
+    pdbqt_lines = [
+        f"ATOM      1  NE2 HIS A  94    {1.5:8.3f}{0.0:8.3f}{-1.4:8.3f}  1.00 10.00    -0.300 NA",
+        f"ATOM      2  NE2 HIS A  96    {-0.75:8.3f}{1.30:8.3f}{-1.4:8.3f}  1.00 10.00    -0.300 NA",
+        f"ATOM      3  NE2 HIS A 119    {-0.75:8.3f}{-1.30:8.3f}{-1.4:8.3f}  1.00 10.00    -0.300 NA",
+        f"HETATM    4 ZN    ZN A 262    {0.0:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00 10.00     2.000 Zn",
+    ]
+    rec_pdbqt = tmp_path / "zn_site.pdbqt"
+    rec_pdbqt.write_text("\n".join(pdbqt_lines) + "\n", encoding="utf-8")
+
+    sites = detect_metal_coordination_sites(rec_pdbqt, box_center=(0.0, 0.0, 0.0), box_size=(16.0, 16.0, 16.0))
+    assert len(sites) == 1
+    tz = sites[0]["tz_xyz"]
+    assert sites[0]["metal"] == "ZN"
+    assert sites[0]["label"] == "A:ZN262"
+    assert sites[0]["protein_donors"] == 3
+    # Open tetrahedral apex must point along +z at ~2.02 A
+    assert abs(tz[0]) < 0.05 and abs(tz[1]) < 0.05 and abs(tz[2] - 2.02) < 0.05
+
+    # Build tiny synthetic 11x11x11 Vina internal maps (.N_DA.map and .N_D.map)
+    header = (
+        "GRID_PARAMETER_FILE NONE\n"
+        "GRID_DATA_FILE NONE\n"
+        "MACROMOLECULE NONE\n"
+        "SPACING 1.0\n"
+        "NELEMENTS 10 10 10\n"
+        "CENTER 0.0 0.0 0.0\n"
+    )
+    zeros = "\n".join(["0.000"] * (11 * 11 * 11)) + "\n"
+    prefix = tmp_path / "vina_maps"
+    Path(f"{prefix}.N_DA.map").write_text(header + zeros, encoding="utf-8")
+    Path(f"{prefix}.N_D.map").write_text(header + zeros, encoding="utf-8")
+
+    modified = augment_vina_maps_for_metals(prefix, sites)
+    assert "N_DA" in modified
+    assert "N_D" not in modified
+
+    nda_vals = [float(x) for x in Path(f"{prefix}.N_DA.map").read_text().splitlines()[6:]]
+    nd_vals = [float(x) for x in Path(f"{prefix}.N_D.map").read_text().splitlines()[6:]]
+    assert min(nda_vals) < -3.5  # Deep attractive chelation well near TZ=(0,0,2)
+    assert min(nd_vals) == 0.0   # Amide N_D intentionally untouched
+
+
+def test_torsion_budget_guard() -> None:
+    assert count_sidechain_torsions("PHE") == 2
+    assert count_sidechain_torsions("MET") == 3
+    assert count_sidechain_torsions("ARG") == 4
+    assert count_sidechain_torsions("LYS") == 5
+    assert count_sidechain_torsions("ALA") == 0
+
+    b_ok = evaluate_torsion_budget(4, ["A:PHE42", "A:TYR45"])
+    assert b_ok["total_torsions"] == 4 + 2 + 3
+    assert b_ok["level"] == "ok"
+
+    b_caution = evaluate_torsion_budget(10, ["A:PHE42", "A:MET39"])
+    assert b_caution["total_torsions"] == 15
+    assert b_caution["level"] == "caution"
+
+    b_high = evaluate_torsion_budget(12, ["A:ARG38", "A:MET39", "A:PHE42", "A:TYR45"])
+    assert b_high["total_torsions"] == 12 + 4 + 3 + 2 + 3
+    assert b_high["level"] == "high"
+    assert "ARG38" in str(b_high["message"])
+
+
+def test_colab_notebook_and_multiframe_ensemble_loader(tmp_path: Path) -> None:
+    nb_json = build_colab_md_notebook_json()
+    nb = json.loads(nb_json)
+    assert nb["nbformat"] == 4
+    assert len(nb["cells"]) >= 5
+    full_src = "\n".join("".join(c["source"]) for c in nb["cells"])
+    assert "md_ensemble_snapshots.pdb" in full_src
+
+    pdb_file = _write_two_model_metal_pdb(tmp_path / "traj_2frames.pdb")
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    AllChem.EmbedMolecule(mol, randomSeed=42)
+    sdf_file = tmp_path / "lig.sdf"
+    w = Chem.SDWriter(str(sdf_file))
+    w.write(mol)
+    w.close()
+
+    bundle_bytes = build_md_export_bundle(pdb_file, sdf_file, pose_rank=1)
+    with zipfile.ZipFile(io.BytesIO(bundle_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert {
+            "receptor_prepared.pdb",
+            "ligand_pose.sdf",
+            "run_openmm_md.py",
+            "DockStudio_OpenMM_MD_Colab.ipynb",
+        }.issubset(names)
+
+    ens = load_ensemble_from_structures([pdb_file], work_dir=tmp_path / "ens_load", max_frames_per_file=4)
+    assert len(ens) == 2
+    assert ens[0][1].selected_model == 1
+    assert ens[1][1].selected_model == 2
