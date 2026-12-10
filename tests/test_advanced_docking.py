@@ -212,3 +212,37 @@ def test_colab_notebook_and_multiframe_ensemble_loader(tmp_path: Path) -> None:
     assert len(ens) == 2
     assert ens[0][1].selected_model == 1
     assert ens[1][1].selected_model == 2
+
+
+def test_i18n_kr_en_helpers() -> None:
+    import re
+    from dockstudio.i18n import (
+        LANG_EN,
+        LANG_KR,
+        format_complexity_warn,
+        format_torsion_budget_msg,
+        get_changelog_rows,
+        get_nav_items,
+        get_tab7_markdown,
+        tr,
+    )
+
+    hangul = re.compile(r"[\uAC00-\uD7A3]")
+    assert tr("안녕", "Hello", LANG_KR) == "안녕"
+    assert tr("안녕", "Hello", LANG_EN) == "Hello"
+
+    en_nav = get_nav_items(LANG_EN)
+    assert len(en_nav) == 7
+    assert all(not hangul.search(lbl) for _, lbl in en_nav)
+
+    en_log = get_changelog_rows(LANG_EN)
+    assert en_log[0]["Phase"] == "Phase 5"
+    assert all(not hangul.search(str(v)) for row in en_log for v in row.values())
+
+    assert not hangul.search(get_tab7_markdown(LANG_EN))
+    warn_en = format_complexity_warn(16, LANG_EN)
+    assert warn_en is not None and not hangul.search(warn_en)
+
+    b_high = evaluate_torsion_budget(12, ["A:ARG38", "A:MET39", "A:PHE42", "A:TYR45"])
+    msg_en = format_torsion_budget_msg(b_high, LANG_EN)
+    assert "ARG38" in msg_en and not hangul.search(msg_en)

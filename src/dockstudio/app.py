@@ -65,6 +65,18 @@ from dockstudio.protac import (
     analyze_protac_interactions,
     prepare_5t35_example,
 )
+from dockstudio.i18n import (
+    LANG_EN,
+    LANG_KR,
+    format_complexity_warn,
+    format_torsion_budget_msg,
+    get_changelog_rows,
+    get_engine_rows,
+    get_lang,
+    get_nav_items,
+    get_tab7_markdown,
+    tr,
+)
 from dockstudio.ui_ternary_viewer import render_ternary_3dmol_viewer
 
 WORK_ROOT = Path("runs/streamlit_workspace")
@@ -91,8 +103,10 @@ def render_3dmol_viewer(
     view_storage_key: Optional[str] = None,
     enable_click_toggle: bool = True,
     height: int = 540,
+    lang: Optional[str] = None,
 ) -> None:
     """Embed an interactive 3Dmol.js viewer with zero-reload client-side toggles & locked camera."""
+    is_en = (lang or get_lang()) == LANG_EN
     rec_js = json.dumps(receptor_pdb_text)
     ref_js = json.dumps(ref_ligand_text) if ref_ligand_text else "null"
     dock_js = json.dumps(docked_ligand_sdf) if docked_ligand_sdf else "null"
@@ -127,12 +141,30 @@ def render_3dmol_viewer(
     contacts_js = json.dumps(contacts_payload)
     storage_key_js = json.dumps(view_storage_key)
 
+    lbl_residues = "Residues" if is_en else "작용기"
+    lbl_protein = "Protein" if is_en else "단백질 구조"
+    lbl_prot_title = "Protein representation" if is_en else "단백질 표현 방식"
+    lbl_ref_lig = "Co-crystal Ligand" if is_en else "원본 공결정 리간드"
+    lbl_interactions = "Interactions" if is_en else "상호작용"
+    lbl_reset = "↺ Reset View" if is_en else "↺ 시점 초기화"
+    lbl_reset_title = "Reset camera view" if is_en else "카메라 시점 초기화"
+    hint_html = (
+        "💡 <b>Left-drag</b>: Rotate | <b>Right-drag</b>: Pan | <b>Wheel / Bar</b>: Zoom | <b>Click residue</b>: Toggle sticks"
+        if is_en
+        else "💡 <b>좌클릭</b>: 회전 | <b>우클릭</b>: 평행이동 | <b>휠·우측 바</b>: 확대/축소 | <b>잔기 클릭</b>: 작용기 토글"
+    )
+    lbl_zoom_panel_title = "Drag up/down or click +/- to zoom" if is_en else "위아래로 드래그하거나 +/- 버튼으로 확대/축소"
+    lbl_zoom_in = "Zoom in" if is_en else "확대"
+    lbl_zoom_out = "Zoom out" if is_en else "축소"
+    js_selected_prefix = json.dumps("Selected: " if is_en else "선택: ")
+    js_removed_prefix = json.dumps("Removed: " if is_en else "해제: ")
+
     toolbar_html = ""
     total_height = height + 12
     if show_toolbar:
         total_height = height + 62
         ref_chk_html = (
-            '<label class="ds-chk"><input type="checkbox" id="chk-ref"><span>원본 공결정 리간드</span></label>'
+            f'<label class="ds-chk"><input type="checkbox" id="chk-ref"><span>{lbl_ref_lig}</span></label>'
             if (ref_ligand_text and ref_ligand_text.strip())
             else ""
         )
@@ -144,10 +176,10 @@ def render_3dmol_viewer(
         toolbar_html = f"""
         <div class="ds-toolbar">
           <div class="ds-toolbar-left">
-            <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
+            <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>{lbl_residues}</span></label>
             <span class="ds-prot-group">
-              <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
-              <select id="sel-prot-style" class="ds-select" title="단백질 표현 방식">
+              <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>{lbl_protein}</span></label>
+              <select id="sel-prot-style" class="ds-select" title="{lbl_prot_title}">
                 <option value="cartoon">Ribbon (Cartoon)</option>
                 <option value="ball_stick">Ball-and-Stick</option>
                 <option value="sphere">Space Filling</option>
@@ -155,10 +187,10 @@ def render_3dmol_viewer(
               </select>
             </span>
             {ref_chk_html}
-            <label class="ds-chk"><input type="checkbox" id="chk-int"><span>상호작용</span></label>
+            <label class="ds-chk"><input type="checkbox" id="chk-int"><span>{lbl_interactions}</span></label>
             {box_chk_html}
           </div>
-          <button id="btn-reset-view" class="ds-btn" title="카메라 시점 초기화">↺ 시점 초기화</button>
+          <button id="btn-reset-view" class="ds-btn" title="{lbl_reset_title}">{lbl_reset}</button>
         </div>
         """
 
@@ -323,17 +355,17 @@ def render_3dmol_viewer(
     <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
       <div id="viewer" style="width: 100%; height: 100%;"></div>
       <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.78); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: none;">
-        <span>💡 <b>좌클릭</b>: 회전 | <b>우클릭</b>: 평행이동 | <b>휠·우측 바</b>: 확대/축소 | <b>잔기 클릭</b>: 작용기 토글</span>
+        <span>{hint_html}</span>
         <span id="picked-info" style="margin-left: 8px; color: #fbbf24; font-weight: 600;"></span>
       </div>
-      <div class="ds-zoom-panel" id="zoom-panel" title="위아래로 드래그하거나 +/- 버튼으로 확대/축소">
+      <div class="ds-zoom-panel" id="zoom-panel" title="{lbl_zoom_panel_title}">
         <div class="ds-zoom-pct" id="zoom-pct">100%</div>
-        <button type="button" class="ds-zoom-btn" id="zoom-in-btn" title="확대">+</button>
+        <button type="button" class="ds-zoom-btn" id="zoom-in-btn" title="{lbl_zoom_in}">+</button>
         <div class="ds-zoom-track" id="zoom-track">
           <div class="ds-zoom-fill" id="zoom-fill" style="height: 50%;"></div>
           <div class="ds-zoom-thumb" id="zoom-thumb" style="bottom: 50%;"></div>
         </div>
-        <button type="button" class="ds-zoom-btn" id="zoom-out-btn" title="축소">−</button>
+        <button type="button" class="ds-zoom-btn" id="zoom-out-btn" title="{lbl_zoom_out}">−</button>
       </div>
     </div>
     <script src="https://3dmol.org/build/3Dmol-min.js"></script>
@@ -765,7 +797,7 @@ def render_3dmol_viewer(
             const lbl = atom.chain + ":" + atom.resn + atom.resi;
             if (activeResidues.has(key)) {{
               activeResidues.delete(key);
-              pickedInfo.textContent = "해제: " + lbl;
+              pickedInfo.textContent = {js_removed_prefix} + lbl;
             }} else {{
               activeResidues.set(key, {{
                 chain: atom.chain,
@@ -779,7 +811,7 @@ def render_3dmol_viewer(
                 if (bsEl) bsEl.checked = true;
                 persistState();
               }}
-              pickedInfo.textContent = "선택: " + lbl;
+              pickedInfo.textContent = {js_selected_prefix} + lbl;
             }}
             redrawScene();
           }});
@@ -842,7 +874,7 @@ def render_3dmol_viewer(
 
 
 @st.cache_data(ttl=300)
-def _get_build_info() -> Dict[str, object]:
+def _get_build_info(lang: str = LANG_KR) -> Dict[str, object]:
     """Collect runtime, package, and git build metadata for the DockStudio start page."""
     repo_root = Path(__file__).resolve().parents[2]
 
@@ -879,22 +911,6 @@ def _get_build_info() -> Dict[str, object]:
     if is_wsl:
         os_label += " (WSL2)"
 
-    engines = [
-        ("AutoDock Vina", "vina", "저분자 도킹 스코어링·샘플링 엔진"),
-        ("RDKit", "rdkit", "분자 2D/3D 생성, MMFF94s 최적화, 물성·RMSD 계산"),
-        ("OpenMM", "openmm", "단백질 pH 7.4 수소화 & MD 시뮬레이션 엔진"),
-        ("PDBFixer", "pdbfixer", "결손 잔기·원자 보정 및 수용체 전처리"),
-        ("Meeko", "meeko", "리간드 PDBQT 변환 및 도킹 포즈 SDF 복원"),
-        ("Dimorphite-DL", "dimorphite-dl", "생리적 pH 7.4 리간드 이온화 상태 생성"),
-        ("Gemmi", "gemmi", "PDB / mmCIF 구조 파싱"),
-        ("SciPy / NumPy", "scipy", "LIGSITE 포켓 탐지, 강체 PPI 탐색·최적화"),
-        ("Streamlit", "streamlit", "인터랙티브 웹 UI 프레임워크"),
-    ]
-    engine_rows = [
-        {"모듈": label, "패키지": pkg, "버전": _pkg_ver(pkg), "역할": role}
-        for label, pkg, role in engines
-    ]
-
     return {
         "app_version": app_version,
         "commit_hash": commit_hash,
@@ -904,35 +920,56 @@ def _get_build_info() -> Dict[str, object]:
         "python_version": platform.python_version(),
         "os_label": os_label,
         "arch": platform.machine(),
-        "engine_rows": engine_rows,
+        "engine_rows": get_engine_rows(_pkg_ver, lang=lang),
     }
 
 
 def render_home_page() -> None:
     """Render the DockStudio start page showing project changelog and build/runtime metadata."""
-    info = _get_build_info()
+    lang = get_lang()
+    info = _get_build_info(lang)
 
     st.title("🧬 DockStudio")
     st.caption(
-        "RCSB PDB 검색·업로드 → OpenMM/PDBFixer pH 7.4 전처리 → AutoDock Vina 단일·배치 도킹 → "
-        "일반/Molecular Glue PPI & PROTAC 삼중복합체 도킹 → 3Dmol.js 세분화 상호작용 분석 → OpenMM MD 연동"
+        tr(
+            "RCSB PDB 검색·업로드 → OpenMM/PDBFixer pH 7.4 전처리 → AutoDock Vina 단일·배치 도킹 → "
+            "대칭형 PPI & PROTAC 삼중복합체 도킹 → 3Dmol.js 세분화 상호작용 분석 → OpenMM MD 연동",
+            "RCSB PDB Search & Upload → OpenMM/PDBFixer pH 7.4 Prep → AutoDock Vina Single & Batch Docking → "
+            "Symmetric PPI & PROTAC Ternary Complex Docking → 3Dmol.js Granular Interaction Analysis → OpenMM MD Bridge",
+            lang,
+        )
     )
     st.info(
-        "왼쪽 메뉴에서 **1~7번 작업 단계**를 선택하거나, 왼쪽 하단 **Example** 버튼(`1HSG`, `5T35`)으로 "
-        "검증용 벤치마크 구조를 바로 불러와 시작할 수 있습니다."
+        tr(
+            "왼쪽 메뉴에서 **1~7번 작업 단계**를 선택하거나, 왼쪽 하단 **Example** 버튼(`1HSG`, `5T35`)으로 "
+            "검증용 벤치마크 구조를 바로 불러와 시작할 수 있습니다.",
+            "Choose a workflow step (**1–7**) from the left sidebar, or click an **Example** button (`1HSG`, `5T35`) "
+            "at the bottom-left to load a verified benchmark structure right away.",
+            lang,
+        )
     )
 
     st.divider()
-    st.subheader("빌드 및 실행 환경 정보")
+    st.subheader(tr("빌드 및 실행 환경 정보", "Build & Runtime Environment", lang))
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("버전", f"v{info['app_version']}")
-    m2.metric("빌드 커밋", f"{info['commit_hash']} (#{info['commit_count']})", help=f"Branch: {info['branch_name']}")
-    m3.metric("최근 빌드 일시", str(info["commit_date"]))
-    m4.metric("런타임", f"Python {info['python_version']}")
+    m1.metric(tr("버전", "Version", lang), f"v{info['app_version']}")
+    m2.metric(
+        tr("빌드 커밋", "Build Commit", lang),
+        f"{info['commit_hash']} (#{info['commit_count']})",
+        help=f"Branch: {info['branch_name']}",
+    )
+    m3.metric(tr("최근 빌드 일시", "Last Build", lang), str(info["commit_date"]))
+    m4.metric(tr("런타임", "Runtime", lang), f"Python {info['python_version']}")
 
-    st.caption(f"실행 플랫폼: `{info['os_label']}` ({info['arch']}) · 저장소 브랜치: `{info['branch_name']}`")
+    st.caption(
+        tr(
+            f"실행 플랫폼: `{info['os_label']}` ({info['arch']}) · 저장소 브랜치: `{info['branch_name']}`",
+            f"Platform: `{info['os_label']}` ({info['arch']}) · Git Branch: `{info['branch_name']}`",
+            lang,
+        )
+    )
 
-    with st.expander("설치된 핵심 계산화학 엔진 버전", expanded=True):
+    with st.expander(tr("설치된 핵심 계산화학 엔진 버전", "Installed Computational Chemistry Engines", lang), expanded=True):
         st.dataframe(
             pd.DataFrame(info["engine_rows"]),
             use_container_width=True,
@@ -940,93 +977,27 @@ def render_home_page() -> None:
         )
 
     st.divider()
-    st.subheader("업데이트 내역")
-    changelog_rows = [
+    st.subheader(tr("업데이트 내역", "Release History", lang))
+    changelog_rows = get_changelog_rows(lang)
+    col_cfg = (
         {
-            "단계": "Phase 5",
-            "주요 업데이트": "금속효소 배위 TZ 스코어링 · 유연 측쇄 자유도(DOF) 가드 · 로컬 OpenMM MD & Colab GPU 브리지",
-            "상세 내용": (
-                "AutoDock4Zn 방식 방향성 금속 배위(TZ) 그리드 보강으로 Zn/Fe/Cu/Mg/Mn 금속효소 킬레이션 도킹 정밀도 대폭 개선, "
-                "유연 측쇄(--flex) 선택 시 리간드+측쇄 총 회전 자유도(DOF) 실시간 계산 및 >16 경고·exhaustiveness 가이드 추가, "
-                "로컬 OpenMM AMBER14+OBC2 단기 MD 컨포머 자동 생성기·다중 프레임 MD(.pdb)/Boltz-2/Chai-1/AF3 스냅샷 로더·"
-                "Google Colab 원클릭 GPU MD 노트북(.ipynb) 번들 탑재."
-            ),
-        },
-        {
-            "단계": "Phase 4",
-            "주요 업데이트": "체인·금속이온·NMR 모델 전처리, Druggability 포켓, 유연 측쇄(--flex) & Ensemble 도킹",
-            "상세 내용": (
-                "수용체 체인 선택(다량체 오탐 방지), 촉매 금속 이온(Zn/Mg/Fe)·보조인자·포켓 보존 물분자 유지, "
-                "SAS 3.1 Å Druggability 포켓 스코어러 + Top-K Apo 다중 포켓 도킹, AutoDock Vina 네이티브 유연 측쇄(--flex) 및 이동 측쇄 3D 복원, "
-                "NMR 다중 모델 / MD·Boltz-2 스냅샷 Ensemble 도킹, Dimorphite-DL pH 7.4 미소상태 선택 및 고회전결합 복잡도 가드 추가."
-            ),
-        },
-        {
-            "단계": "Phase 3.5",
-            "주요 업데이트": "PPI(Glue/일반) · PROTAC 탭 분리 & 4분류 상호작용 분석",
-            "상세 내용": (
-                "5번 탭을 리간드 유무와 무관한 일반/Molecular Glue PPI 분석(Apo–Apo, Holo–Apo, Holo–Holo)으로 분리하고 "
-                "6번 탭을 출구·링커 기반 PROTAC 삼중복합체 전용으로 개편. "
-                "단백질 간(PPI), 리간드/Warhead A–단백질, 리간드/Warhead B–단백질, 링커–단백질 4분류 3D 토글·테이블 제공 및 "
-                "좌측 내비게이션·시작 페이지 UI 적용."
-            ),
-        },
-        {
-            "단계": "Phase 3",
-            "주요 업데이트": "Holo–Holo PROTAC 삼중복합체 도킹 & 5T35 (BRD4–VHL/MZ1) 벤치마크",
-            "상세 내용": (
-                "POI+Warhead A / E3+Warhead B 홀로(Holo) 강체 PPI 샘플러(5T35 Top-5 L-RMSD 5.20 Å), "
-                "내장 8종 링커 라이브러리 + 사용자 SMILES 공유결합 연결, "
-                "MMFF94s 제약 3D 링커 피팅(Warhead 고정 RMSD 0.18–0.27 Å), 전용 3D 삼중복합체 뷰어 및 OpenMM 삼중복합체 MD 번들 구현."
-            ),
-        },
-        {
-            "단계": "Phase 2.5",
-            "주요 업데이트": "pH 7.4 이온화 · Apo 포켓 자동 탐지 · 다중 분자 배치 스크리닝",
-            "상세 내용": (
-                "Dimorphite-DL 생리적 pH 7.4 리간드 이온화, 순수 NumPy/SciPy LIGSITE 7축 PSP Apo 포켓 탐지(1HSG 오차 0.53 Å), "
-                "SMILES/CSV/SDF 다중 분자 배치 도킹·2D 구조 썸네일·Lipinski Ro5·LE(리간드 효율) 랭킹 테이블 및 로컬 PDB/mmCIF 업로드 지원."
-            ),
-        },
-        {
-            "단계": "Phase 2",
-            "주요 업데이트": "인터랙티브 3Dmol.js 뷰어 고도화 & 실시간 도킹 진행률",
-            "상세 내용": (
-                "클라이언트 측 카메라 고정 토글(리로드 없음), 단백질 4종 표현(Ribbon / Ball-and-Stick / Space Filling / Surface), "
-                "클릭 잔기 작용기 강조, 우클릭 평행이동·마우스 휠 줌·우측 수직 줌 바·시점 전체 초기화, AutoDock Vina 실시간 진행 바 추가."
-            ),
-        },
-        {
-            "단계": "Phase 1",
-            "주요 업데이트": "DockStudio 초기 프로토타입 구축 (1HSG 벤치마크 통과)",
-            "상세 내용": (
-                "RCSB PDB 검색 API v2/GraphQL 연동, OpenMM+PDBFixer pH 7.4 전처리, RDKit+Meeko 리간드 준비, "
-                "AutoDock Vina 도킹 엔진(1HSG HIV-1 Protease + MK1 Redocking Top-1 ΔG -11.22 kcal/mol, RMSD 1.061 Å), "
-                "OpenMM + OpenFF Sage MD .zip 내보내기 및 WSL2 + Python 3.12 (uv) 원클릭 환경 구성."
-            ),
-        },
-    ]
+            "Phase": st.column_config.TextColumn("Phase", width="small"),
+            "Highlights": st.column_config.TextColumn("Highlights", width="medium"),
+            "Details": st.column_config.TextColumn("Details", width="large"),
+        }
+        if lang == LANG_EN
+        else {
+            "단계": st.column_config.TextColumn("단계", width="small"),
+            "주요 업데이트": st.column_config.TextColumn("주요 업데이트", width="medium"),
+            "상세 내용": st.column_config.TextColumn("상세 내용", width="large"),
+        }
+    )
     st.dataframe(
         pd.DataFrame(changelog_rows),
         use_container_width=True,
         hide_index=True,
-        column_config={
-            "단계": st.column_config.TextColumn("단계", width="small"),
-            "주요 업데이트": st.column_config.TextColumn("주요 업데이트", width="medium"),
-            "상세 내용": st.column_config.TextColumn("상세 내용", width="large"),
-        },
+        column_config=col_cfg,
     )
-
-
-NAV_ITEMS = [
-    ("tab1", "1. PDB 검색 / 업로드"),
-    ("tab2", "2. 구조 전처리 & 포켓/리간드"),
-    ("tab3", "3. 단일 Docking & 3D 분석"),
-    ("tab4", "4. 배치 스크리닝 (다중 분자)"),
-    ("tab5", "5. PPI 분석"),
-    ("tab6", "6. PROTAC 삼중복합체"),
-    ("tab7", "7. MD & 확장 로드맵"),
-]
 
 
 def main() -> None:
@@ -1040,29 +1011,34 @@ def main() -> None:
             text-align: left;
             padding-left: 0.75rem;
         }
-        section[data-testid="stSidebar"] .st-key-nav_brand_home button,
-        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button {
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button {
             border: none !important;
             background: transparent !important;
             box-shadow: none !important;
-            padding: 0.5rem 0.1rem !important;
+            padding: 0.45rem 0.1rem !important;
             justify-content: center !important;
             text-align: center !important;
-            min-height: 3.6rem !important;
+            min-height: 3.5rem !important;
         }
         section[data-testid="stSidebar"] .st-key-nav_brand_home button p,
         section[data-testid="stSidebar"] .st-key-nav_brand_home button span,
-        section[data-testid="stSidebar"] .st-key-nav_brand_home button div[data-testid="stMarkdownContainer"] p,
-        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button p {
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button div[data-testid="stMarkdownContainer"] p {
             font-size: 2.2rem !important;
             font-weight: 800 !important;
             line-height: 1.15 !important;
             letter-spacing: -0.02em !important;
             white-space: nowrap !important;
         }
-        section[data-testid="stSidebar"] .st-key-nav_brand_home button:hover,
-        section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] > div:first-child .stButton > button:hover {
+        section[data-testid="stSidebar"] .st-key-nav_brand_home button:hover {
             background: rgba(255, 255, 255, 0.06) !important;
+        }
+        section[data-testid="stSidebar"] .st-key-lang_kr button,
+        section[data-testid="stSidebar"] .st-key-lang_en button {
+            justify-content: center !important;
+            text-align: center !important;
+            padding: 0.2rem 0.4rem !important;
+            min-height: 2.0rem !important;
+            font-weight: 600 !important;
         }
         </style>
         """,
@@ -1070,6 +1046,7 @@ def main() -> None:
     )
 
     for key, default in [
+        ("lang", LANG_KR),
         ("active_page", "home"),
         ("search_hits", []),
         ("selected_pdb_id", "1HSG"),
@@ -1107,15 +1084,37 @@ def main() -> None:
         if key not in st.session_state:
             st.session_state[key] = default
 
+    lang = get_lang()
+
     with st.sidebar:
         if st.button("🧬 DockStudio", key="nav_brand_home", use_container_width=True):
             st.session_state["active_page"] = "home"
             st.rerun()
 
+        lc_kr, lc_en = st.columns(2)
+        if lc_kr.button(
+            "🇰🇷 KR",
+            key="lang_kr",
+            type="primary" if lang == LANG_KR else "secondary",
+            use_container_width=True,
+        ):
+            if lang != LANG_KR:
+                st.session_state["lang"] = LANG_KR
+                st.rerun()
+        if lc_en.button(
+            "🇺🇸 EN",
+            key="lang_en",
+            type="primary" if lang == LANG_EN else "secondary",
+            use_container_width=True,
+        ):
+            if lang != LANG_EN:
+                st.session_state["lang"] = LANG_EN
+                st.rerun()
+
         st.divider()
 
         current_page = st.session_state["active_page"]
-        for page_key, page_label in NAV_ITEMS:
+        for page_key, page_label in get_nav_items(lang):
             if st.button(
                 page_label,
                 key=f"nav_{page_key}",
@@ -1130,7 +1129,7 @@ def main() -> None:
         if st.button("1HSG (HIV-1 Protease / MK1)", use_container_width=True):
             st.session_state["selected_pdb_id"] = "1HSG"
             st.session_state["uploaded_pdb_path"] = None
-            with st.spinner("1HSG 다운로드 및 pH 7.4 전처리 중..."):
+            with st.spinner(tr("1HSG 다운로드 및 pH 7.4 전처리 중...", "Downloading 1HSG & running pH 7.4 prep...", lang)):
                 rec = prepare_receptor(
                     pdb_id_or_path="1HSG",
                     work_dir=WORK_ROOT / "1HSG",
@@ -1145,10 +1144,16 @@ def main() -> None:
                 st.session_state["docking_box"] = rec.suggested_box
                 st.session_state["box_version"] += 1
                 st.session_state["batch_summary"] = None
-            st.success("1HSG 전처리 완료! [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝]으로 이동하세요.")
+            st.success(
+                tr(
+                    "1HSG 전처리 완료! [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝]으로 이동하세요.",
+                    "1HSG ready! Go to [2. Prep & Pocket/Ligand], [3. Single Docking], or [4. Batch Screening].",
+                    lang,
+                )
+            )
 
         if st.button("5T35 (BRD4 + VHL / MZ1 PROTAC)", use_container_width=True):
-            with st.spinner("5T35 (BRD4+JQ1 / VHL+VH032 / MZ1) 준비 중..."):
+            with st.spinner(tr("5T35 (BRD4+JQ1 / VHL+VH032 / MZ1) 준비 중...", "Preparing 5T35 (BRD4+JQ1 / VHL+VH032 / MZ1)...", lang)):
                 ex = prepare_5t35_example(WORK_ROOT / "example_5t35")
                 # Populate Tab 5 (PPI / Molecular Glue)
                 st.session_state["ppi_a_label"] = ex["poi_label"]
@@ -1173,7 +1178,13 @@ def main() -> None:
                 st.session_state["protac_ref_e3_pdb"] = ex["reference_e3_pdb"]
                 st.session_state["protac_ref_sdf"] = ex["reference_protac_sdf"]
                 st.session_state["protac_result"] = None
-            st.success("5T35 예제 준비 완료! [5. PPI 분석] 또는 [6. PROTAC 삼중복합체]로 이동하세요.")
+            st.success(
+                tr(
+                    "5T35 예제 준비 완료! [5. PPI 분석] 또는 [6. PROTAC 삼중복합체]로 이동하세요.",
+                    "5T35 example ready! Go to [5. PPI Analysis] or [6. PROTAC Ternary].",
+                    lang,
+                )
+            )
 
     active_page = st.session_state["active_page"]
 
@@ -1187,7 +1198,7 @@ def main() -> None:
     # TAB 1: RCSB PDB Search & Local PDB/mmCIF Upload
     # ------------------------------------------------------------------
     elif active_page == "tab1":
-        st.subheader("RCSB PDB 단백질 구조 검색")
+        st.subheader(tr("RCSB PDB 단백질 구조 검색", "RCSB PDB Structure Search", lang))
         col_q, col_res, col_n = st.columns([4, 1.5, 1.5])
         default_query = (
             "1HSG"
@@ -1195,15 +1206,15 @@ def main() -> None:
             else st.session_state["selected_pdb_id"]
         )
         query = col_q.text_input(
-            "키워드 또는 4자리 PDB ID",
+            tr("키워드 또는 4자리 PDB ID", "Keyword or 4-letter PDB ID", lang),
             value=default_query,
-            placeholder="예: 1HSG, HIV-1 protease, EGFR kinase",
+            placeholder=tr("예: 1HSG, HIV-1 protease, EGFR kinase", "e.g., 1HSG, HIV-1 protease, EGFR kinase", lang),
         )
-        max_res = col_res.number_input("최대 해상도 (Å)", min_value=0.0, max_value=10.0, value=3.0, step=0.5)
-        max_rows = col_n.number_input("결과 개수", min_value=1, max_value=30, value=10, step=1)
+        max_res = col_res.number_input(tr("최대 해상도 (Å)", "Max Resolution (Å)", lang), min_value=0.0, max_value=10.0, value=3.0, step=0.5)
+        max_rows = col_n.number_input(tr("결과 개수", "Max Results", lang), min_value=1, max_value=30, value=10, step=1)
 
-        if st.button("🔍 RCSB PDB 검색", type="primary"):
-            with st.spinner("RCSB PDB 검색 중..."):
+        if st.button(tr("🔍 RCSB PDB 검색", "🔍 Search RCSB PDB", lang), type="primary"):
+            with st.spinner(tr("RCSB PDB 검색 중...", "Searching RCSB PDB...", lang)):
                 hits = search_pdb(
                     query=query,
                     max_results=int(max_rows),
@@ -1217,10 +1228,10 @@ def main() -> None:
                 [
                     {
                         "PDB ID": h.pdb_id,
-                        "해상도 (Å)": h.resolution,
-                        "실험법": h.experimental_method,
-                        "리간드": ", ".join(h.ligands[:5]),
-                        "제목": h.title,
+                        tr("해상도 (Å)", "Resolution (Å)", lang): h.resolution,
+                        tr("실험법", "Method", lang): h.experimental_method,
+                        tr("리간드", "Ligands", lang): ", ".join(h.ligands[:5]),
+                        tr("제목", "Title", lang): h.title,
                     }
                     for h in hits
                 ]
@@ -1228,25 +1239,43 @@ def main() -> None:
             st.dataframe(df_hits, use_container_width=True, hide_index=True)
 
             chosen = st.selectbox(
-                "전처리할 PDB ID 선택",
+                tr("전처리할 PDB ID 선택", "Select PDB ID for Preparation", lang),
                 options=[h.pdb_id for h in hits],
                 index=0,
             )
-            if st.button("이 PDB 선택하기"):
+            if st.button(tr("이 PDB 선택하기", "Select This PDB", lang)):
                 st.session_state["selected_pdb_id"] = chosen
                 st.session_state["uploaded_pdb_path"] = None
                 st.session_state["prepared_receptor"] = None
                 st.session_state["prepared_ligand"] = None
                 st.session_state["docking_result"] = None
-                st.success(f"`{chosen}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
+                st.success(
+                    tr(
+                        f"`{chosen}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.",
+                        f"Selected `{chosen}` — proceed to [2. Prep & Pocket / Ligand].",
+                        lang,
+                    )
+                )
         else:
-            st.info("검색어를 입력하고 검색 버튼을 누르거나, 아래에서 로컬 PDB/mmCIF 파일을 직접 업로드하세요.")
+            st.info(
+                tr(
+                    "검색어를 입력하고 검색 버튼을 누르거나, 아래에서 로컬 PDB/mmCIF 파일을 직접 업로드하세요.",
+                    "Enter a query and click Search, or upload a local PDB/mmCIF file below.",
+                    lang,
+                )
+            )
 
         st.divider()
-        st.subheader("📁 로컬 PDB / mmCIF 파일 업로드")
-        st.caption("직접 보유한 결정 구조, AlphaFold/Boltz 예측 구조, 변이체 단백질 파일(.pdb, .cif, .mmcif)을 바로 불러올 수 있습니다.")
+        st.subheader(tr("📁 로컬 PDB / mmCIF 파일 업로드", "📁 Upload Local PDB / mmCIF File", lang))
+        st.caption(
+            tr(
+                "직접 보유한 결정 구조, AlphaFold/Boltz 예측 구조, 변이체 단백질 파일(.pdb, .cif, .mmcif)을 바로 불러올 수 있습니다.",
+                "Load custom crystal structures, AlphaFold/Boltz/Chai predictions, or mutant structures (.pdb, .cif, .mmcif).",
+                lang,
+            )
+        )
         uploaded_pdb = st.file_uploader(
-            "단백질 구조 파일 선택 (.pdb, .cif, .mmcif)",
+            tr("단백질 구조 파일 선택 (.pdb, .cif, .mmcif)", "Choose Protein Structure File (.pdb, .cif, .mmcif)", lang),
             type=["pdb", "cif", "mmcif"],
             key="pdb_file_uploader",
         )
@@ -1261,24 +1290,34 @@ def main() -> None:
             lig_summary = (
                 ", ".join(f"{l.resname}({l.num_atoms} atoms)" for l in detected[:5])
                 if detected
-                else "감지된 공결정 리간드 없음 (Apo 구조)"
+                else tr("감지된 공결정 리간드 없음 (Apo 구조)", "No co-crystal ligand detected (Apo structure)", lang)
             )
             st.info(
-                f"**업로드됨:** `{uploaded_pdb.name}` ({len(uploaded_pdb.getvalue()) / 1024:.1f} KB) · **공결정 리간드:** {lig_summary}"
+                tr(
+                    f"**업로드됨:** `{uploaded_pdb.name}` ({len(uploaded_pdb.getvalue()) / 1024:.1f} KB) · **공결정 리간드:** {lig_summary}",
+                    f"**Uploaded:** `{uploaded_pdb.name}` ({len(uploaded_pdb.getvalue()) / 1024:.1f} KB) · **Co-crystal Ligands:** {lig_summary}",
+                    lang,
+                )
             )
 
             ub1, ub2 = st.columns(2)
-            if ub1.button("📁 이 파일 선택하기", use_container_width=True):
+            if ub1.button(tr("📁 이 파일 선택하기", "📁 Select This File", lang), use_container_width=True):
                 st.session_state["selected_pdb_id"] = uploaded_pdb.name
                 st.session_state["uploaded_pdb_path"] = str(saved_path.resolve())
                 st.session_state["prepared_receptor"] = None
                 st.session_state["prepared_ligand"] = None
                 st.session_state["docking_result"] = None
-                st.success(f"`{uploaded_pdb.name}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.")
+                st.success(
+                    tr(
+                        f"`{uploaded_pdb.name}` 선택 완료 — [2. 구조 전처리 & 포켓/리간드] 탭에서 전처리를 진행하세요.",
+                        f"Selected `{uploaded_pdb.name}` — proceed to [2. Prep & Pocket / Ligand].",
+                        lang,
+                    )
+                )
 
-            if ub2.button("⚡ 업로드 파일 바로 pH 7.4 전처리", type="primary", use_container_width=True):
+            if ub2.button(tr("⚡ 업로드 파일 바로 pH 7.4 전처리", "⚡ Quick pH 7.4 Prep Now", lang), type="primary", use_container_width=True):
                 safe_dir = re.sub(r"[^A-Za-z0-9_-]+", "_", saved_path.stem).strip("_") or "uploaded"
-                with st.spinner(f"`{uploaded_pdb.name}` OpenMM pH 7.4 전처리 중..."):
+                with st.spinner(tr(f"`{uploaded_pdb.name}` OpenMM pH 7.4 전처리 중...", f"Preparing `{uploaded_pdb.name}` with OpenMM at pH 7.4...", lang)):
                     rec = prepare_receptor(
                         pdb_id_or_path=saved_path,
                         work_dir=WORK_ROOT / f"upload_{safe_dir}",
@@ -1293,20 +1332,32 @@ def main() -> None:
                     st.session_state["docking_box"] = rec.suggested_box
                     st.session_state["box_version"] += 1
                     st.session_state["batch_summary"] = None
-                st.success(f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.")
+                st.success(
+                    tr(
+                        f"`{uploaded_pdb.name}` 전처리 완료 ({rec.backend}) — [2. 구조 전처리], [3. 단일 Docking], 또는 [4. 배치 스크리닝] 탭으로 이동하세요.",
+                        f"`{uploaded_pdb.name}` prepared ({rec.backend}) — proceed to Tab 2, 3, or 4.",
+                        lang,
+                    )
+                )
 
     # ------------------------------------------------------------------
     # TAB 2: Receptor Prep, Ligand Input & Docking Box
     # ------------------------------------------------------------------
     elif active_page == "tab2":
-        st.subheader("단백질 전처리 (PDBFixer + OpenMM pH 7.4)")
+        st.subheader(tr("단백질 전처리 (PDBFixer + OpenMM pH 7.4)", "Protein Preparation (PDBFixer + OpenMM pH 7.4)", lang))
         uploaded_path_str: Optional[str] = st.session_state["uploaded_pdb_path"]
         using_local_file = bool(uploaded_path_str and Path(uploaded_path_str).exists())
 
         if using_local_file:
             info_c, sw_c = st.columns([4, 1.5], vertical_alignment="center")
-            info_c.info(f"📁 업로드된 로컬 파일 사용 중: **`{st.session_state['selected_pdb_id']}`**")
-            if sw_c.button("🔄 RCSB ID 입력으로 전환", use_container_width=True):
+            info_c.info(
+                tr(
+                    f"📁 업로드된 로컬 파일 사용 중: **`{st.session_state['selected_pdb_id']}`**",
+                    f"📁 Using uploaded local file: **`{st.session_state['selected_pdb_id']}`**",
+                    lang,
+                )
+            )
+            if sw_c.button(tr("🔄 RCSB ID 입력으로 전환", "🔄 Switch to RCSB ID", lang), use_container_width=True):
                 st.session_state["uploaded_pdb_path"] = None
                 st.session_state["selected_pdb_id"] = "1HSG"
                 st.rerun()
@@ -1314,13 +1365,13 @@ def main() -> None:
         cur_rec_prev: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         c1, c2, c3, c4 = st.columns([1.8, 1.1, 1.4, 1.7])
         if using_local_file:
-            c1.text_input("로컬 구조 파일", value=st.session_state["selected_pdb_id"], disabled=True)
+            c1.text_input(tr("로컬 구조 파일", "Local Structure File", lang), value=st.session_state["selected_pdb_id"], disabled=True)
             pdb_id_input = st.session_state["selected_pdb_id"]
         else:
             pdb_id_input = c1.text_input("PDB ID", value=st.session_state["selected_pdb_id"])
-        ph_val = c2.number_input("목표 pH", min_value=4.0, max_value=10.0, value=7.4, step=0.2)
+        ph_val = c2.number_input(tr("목표 pH", "Target pH", lang), min_value=4.0, max_value=10.0, value=7.4, step=0.2)
         lig_res_hint = c3.text_input(
-            "공결정 리간드 ID (선택)",
+            tr("공결정 리간드 ID (선택)", "Co-crystal Ligand ID (opt.)", lang),
             value="MK1" if (not using_local_file and pdb_id_input.upper() == "1HSG") else "",
         )
         chain_hint_default = (
@@ -1329,37 +1380,57 @@ def main() -> None:
             else ""
         )
         chains_text = c4.text_input(
-            "유지할 체인 (비우면 전체, 예: A)",
+            tr("유지할 체인 (비우면 전체, 예: A)", "Keep Chains (blank=all, e.g. A)", lang),
             value=chain_hint_default,
-            help="동종 다량체(예: 4량체 1SWB)나 비대칭 단위에 복수 체인이 있을 때 'A'만 지정하면 가짜 빈공간 오탐을 방지합니다.",
+            help=tr(
+                "동종 다량체(예: 4량체 1SWB)나 비대칭 단위에 복수 체인이 있을 때 'A'만 지정하면 가짜 빈공간 오탐을 방지합니다.",
+                "Specify a monomer chain (e.g., 'A') on homo-multimers like 1SWB to avoid false inter-chain pockets.",
+                lang,
+            ),
         )
 
         opt1, opt2, opt3, opt4 = st.columns([1.4, 1.4, 1.6, 1.4])
         keep_metals = opt1.checkbox(
-            "촉매 금속 이온 유지 (Zn/Mg/Fe)",
+            tr("촉매 금속 이온 유지 (Zn/Mg/Fe)", "Keep Catalytic Metals (Zn/Mg/Fe)", lang),
             value=True,
-            help="Carbonic Anhydrase II(Zn²⁺), 키나아제(Mg²⁺) 등 금속효소의 활성 부위 금속 이온을 보존합니다.",
+            help=tr(
+                "Carbonic Anhydrase II(Zn²⁺), 키나아제(Mg²⁺) 등 금속효소의 활성 부위 금속 이온을 보존합니다.",
+                "Retains active-site catalytic metal ions (e.g., Zn²⁺ in CA-II, Mg²⁺ in kinases).",
+                lang,
+            ),
         )
         keep_waters = opt2.checkbox(
-            "포켓 보존 물분자(HOH) 유지",
+            tr("포켓 보존 물분자(HOH) 유지", "Keep Pocket Waters (HOH)", lang),
             value=False,
-            help="공결정 리간드 주변 5.5 Å 이내의 보존 결정수(BRD4/HSP90 등)를 함께 유지합니다.",
+            help=tr(
+                "공결정 리간드 주변 5.5 Å 이내의 보존 결정수(BRD4/HSP90 등)를 함께 유지합니다.",
+                "Retains conserved crystallographic waters within 5.5 Å of the co-crystal ligand (e.g., BRD4/HSP90).",
+                lang,
+            ),
         )
         keep_cofactors_txt = opt3.text_input(
-            "추가 보조인자 유지 (선택, 예: HEM,NAD)",
+            tr("추가 보조인자 유지 (선택, 예: HEM,NAD)", "Keep Cofactors (opt., e.g. HEM,NAD)", lang),
             value="",
         )
         max_model_n = cur_rec_prev.num_models if (cur_rec_prev and cur_rec_prev.pdb_id == pdb_id_input.strip().upper()) else 50
         model_index = opt4.number_input(
-            f"NMR 모델 번호 (1~{max_model_n})",
+            tr(f"NMR 모델 번호 (1~{max_model_n})", f"NMR Model Index (1–{max_model_n})", lang),
             min_value=1,
             max_value=max(1, int(max_model_n)),
             value=int(cur_rec_prev.selected_model) if (cur_rec_prev and cur_rec_prev.pdb_id == pdb_id_input.strip().upper()) else 1,
             step=1,
-            help="다중 모델 NMR 구조(예: 1Z1M 24모델)에서 특정 컨포메이션을 선택해 전처리할 수 있습니다.",
+            help=tr(
+                "다중 모델 NMR 구조(예: 1Z1M 24모델)에서 특정 컨포메이션을 선택해 전처리할 수 있습니다.",
+                "Select a specific model from multi-model NMR ensembles (e.g., 1Z1M with 24 models).",
+                lang,
+            ),
         )
 
-        prep_btn_label = "⚙️ 업로드 단백질 전처리 실행" if using_local_file else "⚙️ 단백질 다운로드 & 전처리 실행"
+        prep_btn_label = (
+            tr("⚙️ 업로드 단백질 전처리 실행", "⚙️ Prepare Uploaded Protein", lang)
+            if using_local_file
+            else tr("⚙️ 단백질 다운로드 & 전처리 실행", "⚙️ Download & Prepare Protein", lang)
+        )
         if st.button(prep_btn_label, type="primary"):
             if using_local_file and uploaded_path_str:
                 src_path = Path(uploaded_path_str)
@@ -1376,7 +1447,13 @@ def main() -> None:
             sel_chains_list = [c.strip().upper() for c in re.split(r"[,\s]+", chains_text) if c.strip()] or None
             keep_cof_set = {r.strip().upper() for r in re.split(r"[,\s]+", keep_cofactors_txt) if r.strip()} or None
 
-            with st.spinner(f"`{display_label}` OpenMM pH {ph_val:.1f} 양성자화 중..."):
+            with st.spinner(
+                tr(
+                    f"`{display_label}` OpenMM pH {ph_val:.1f} 양성자화 중...",
+                    f"Protonating `{display_label}` with OpenMM at pH {ph_val:.1f}...",
+                    lang,
+                )
+            ):
                 rec = prepare_receptor(
                     pdb_id_or_path=target_input,
                     work_dir=target_work_dir,
@@ -1395,29 +1472,42 @@ def main() -> None:
                 st.session_state["docking_box"] = rec.suggested_box
                 st.session_state["box_version"] += 1
                 st.session_state["batch_summary"] = None
-            st.success(f"`{display_label}` 전처리 완료 ({rec.backend})")
+            st.success(tr(f"`{display_label}` 전처리 완료 ({rec.backend})", f"`{display_label}` prepared ({rec.backend})", lang))
 
         rec: Optional[PreparedReceptor] = st.session_state["prepared_receptor"]
         if rec is not None:
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("유지 체인 / 모델", f"{','.join(rec.selected_chains)} (M#{rec.selected_model}/{rec.num_models})")
-            m2.metric("총 수소 / 극성 HD", f"{rec.total_hydrogens} / {rec.polar_hd_donors}")
-            m3.metric("유지 금속·보조인자", ", ".join(rec.kept_metals_cofactors) if rec.kept_metals_cofactors else "없음")
-            m4.metric("백엔드", "OpenMM AMBER14" if "openmm" in rec.backend else rec.backend)
+            m1.metric(tr("유지 체인 / 모델", "Chains / Model", lang), f"{','.join(rec.selected_chains)} (M#{rec.selected_model}/{rec.num_models})")
+            m2.metric(tr("총 수소 / 극성 HD", "Total H / Polar HD", lang), f"{rec.total_hydrogens} / {rec.polar_hd_donors}")
+            m3.metric(
+                tr("유지 금속·보조인자", "Kept Metals / Cofactors", lang),
+                ", ".join(rec.kept_metals_cofactors) if rec.kept_metals_cofactors else tr("없음", "None", lang),
+            )
+            m4.metric(tr("백엔드", "Backend", lang), "OpenMM AMBER14" if "openmm" in rec.backend else rec.backend)
 
             if len(rec.available_chains) > 1 and len(rec.selected_chains) > 1:
                 st.info(
-                    f"💡 이 구조에는 복수 체인(`{', '.join(rec.available_chains)}`)이 포함되어 있습니다. "
-                    "Apo 포켓 자동 탐지 시 단량체 체인(예: `A`)만 선택해 전처리하면 다량체 사이 가짜 빈공간 오탐을 줄일 수 있습니다."
+                    tr(
+                        f"💡 이 구조에는 복수 체인(`{', '.join(rec.available_chains)}`)이 포함되어 있습니다. "
+                        "Apo 포켓 자동 탐지 시 단량체 체인(예: `A`)만 선택해 전처리하면 다량체 사이 가짜 빈공간 오탐을 줄일 수 있습니다.",
+                        f"💡 Multiple chains detected (`{', '.join(rec.available_chains)}`). "
+                        "For Apo pocket detection, keeping a single monomer chain (e.g., `A`) avoids false inter-subunit cavities.",
+                        lang,
+                    )
                 )
             if rec.num_models > 1:
                 st.info(
-                    f"🧬 NMR 다중 모델 구조({rec.num_models}개 모델)가 감지되었습니다! "
-                    "3번 탭의 **Ensemble 도킹**으로 여러 모델을 한 번에 비교 탐색할 수 있습니다."
+                    tr(
+                        f"🧬 NMR 다중 모델 구조({rec.num_models}개 모델)가 감지되었습니다! "
+                        "3번 탭의 **Ensemble 도킹**으로 여러 모델을 한 번에 비교 탐색할 수 있습니다.",
+                        f"🧬 Multi-model NMR ensemble detected ({rec.num_models} models)! "
+                        "Use **Ensemble Docking** in Tab 3 to dock across multiple conformations at once.",
+                        lang,
+                    )
                 )
 
             if rec.detected_ligands:
-                st.markdown("**감지된 공결정 리간드:**")
+                st.markdown(tr("**감지된 공결정 리간드:**", "**Detected Co-crystal Ligands:**", lang))
                 lig_rows = [
                     {
                         "Resname": l.resname,
@@ -1431,17 +1521,27 @@ def main() -> None:
                 st.dataframe(pd.DataFrame(lig_rows), use_container_width=True, hide_index=True)
 
             st.divider()
-            st.subheader("리간드 입력 (디자인한 분자 또는 공결정 Redocking)")
+            st.subheader(tr("리간드 입력 (디자인한 분자 또는 공결정 Redocking)", "Ligand Input (Designed Molecule or Redocking)", lang))
             lm_c1, lm_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
+            lig_mode_labels = {
+                "smiles": tr("SMILES 직접 입력 (또는 공결정 SMILES)", "SMILES Input (or Co-crystal SMILES)", lang),
+                "sdf": tr("SDF 파일 업로드", "Upload SDF File", lang),
+            }
             lig_mode = lm_c1.radio(
-                "리간드 입력 방식",
-                options=["SMILES 직접 입력 (또는 공결정 SMILES)", "SDF 파일 업로드"],
+                tr("리간드 입력 방식", "Ligand Input Mode", lang),
+                options=["smiles", "sdf"],
+                format_func=lambda k: lig_mode_labels[k],
                 horizontal=True,
+                key="tab2_lig_mode",
             )
             apply_ph = lm_c2.checkbox(
-                f"pH {rec.ph:.1f} 자동 이온화 (Dimorphite-DL)",
+                tr(f"pH {rec.ph:.1f} 자동 이온화 (Dimorphite-DL)", f"pH {rec.ph:.1f} Auto-Ionization (Dimorphite-DL)", lang),
                 value=True,
-                help="카복실산(-COO⁻), 지방족 아민(-NH₃⁺) 등 생리적 pH 전하 상태를 자동 생성하고 미소상태를 선택할 수 있습니다.",
+                help=tr(
+                    "카복실산(-COO⁻), 지방족 아민(-NH₃⁺) 등 생리적 pH 전하 상태를 자동 생성하고 미소상태를 선택할 수 있습니다.",
+                    "Automatically generates physiological pH protonation microstates (e.g., -COO⁻, -NH₃⁺).",
+                    lang,
+                ),
             )
             default_smiles = (
                 rec.selected_ligand.smiles
@@ -1454,10 +1554,10 @@ def main() -> None:
                 else "designed_ligand"
             )
 
-            if lig_mode.startswith("SMILES"):
+            if lig_mode == "smiles":
                 lc1, lc2 = st.columns([3, 1.5])
-                smiles_in = lc1.text_input("리간드 SMILES", value=default_smiles)
-                lig_name_in = lc2.text_input("리간드 이름", value=default_lig_name)
+                smiles_in = lc1.text_input(tr("리간드 SMILES", "Ligand SMILES", lang), value=default_smiles)
+                lig_name_in = lc2.text_input(tr("리간드 이름", "Ligand Name", lang), value=default_lig_name)
 
                 chosen_micro_smi: Optional[str] = None
                 if apply_ph and smiles_in.strip():
@@ -1465,19 +1565,29 @@ def main() -> None:
                         ms_list = enumerate_ph_microstates(smiles_in.strip(), ph=rec.ph, max_states=6)
                         if len(ms_list) > 1:
                             ms_idx = st.selectbox(
-                                f"pH {rec.ph:.1f} 이온화 미소상태 선택 ({len(ms_list)}개 후보)",
+                                tr(
+                                    f"pH {rec.ph:.1f} 이온화 미소상태 선택 ({len(ms_list)}개 후보)",
+                                    f"Select pH {rec.ph:.1f} Ionization Microstate ({len(ms_list)} states)",
+                                    lang,
+                                ),
                                 options=list(range(len(ms_list))),
                                 format_func=lambda i: (
                                     f"#{i + 1} (q={int(ms_list[i]['net_charge']):+d}"
-                                    f"{', 기본 권장' if ms_list[i]['is_default'] else ''}) — {str(ms_list[i]['smiles'])[:70]}"
+                                    f"{tr(', 기본 권장', ', default', lang) if ms_list[i]['is_default'] else ''}) — {str(ms_list[i]['smiles'])[:70]}"
                                 ),
                             )
                             chosen_micro_smi = str(ms_list[ms_idx]["smiles"])
                     except Exception:
                         pass
 
-                if st.button("🧪 3D Conformer 생성 & PDBQT 준비"):
-                    with st.spinner("pH 이온화 + RDKit ETKDGv3 + MMFF94s + Meeko 변환 중..."):
+                if st.button(tr("🧪 3D Conformer 생성 & PDBQT 준비", "🧪 Generate 3D Conformer & PDBQT", lang)):
+                    with st.spinner(
+                        tr(
+                            "pH 이온화 + RDKit ETKDGv3 + MMFF94s + Meeko 변환 중...",
+                            "Running pH ionization + RDKit ETKDGv3 + MMFF94s + Meeko...",
+                            lang,
+                        )
+                    ):
                         lig = prepare_ligand_from_smiles(
                             smiles=smiles_in,
                             name=lig_name_in,
@@ -1488,16 +1598,19 @@ def main() -> None:
                         )
                         st.session_state["prepared_ligand"] = lig
                     st.success(
-                        f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, "
-                        f"회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})"
+                        tr(
+                            f"리간드 `{lig.name}` 준비 완료 (Heavy atoms: {lig.num_heavy_atoms}, 회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})",
+                            f"Ligand `{lig.name}` ready (Heavy atoms: {lig.num_heavy_atoms}, Rotatable bonds: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})",
+                            lang,
+                        )
                     )
             else:
-                uploaded = st.file_uploader("SDF 파일 업로드", type=["sdf", "mol"])
-                if uploaded is not None and st.button("🧪 업로드 SDF 준비"):
+                uploaded = st.file_uploader(tr("SDF 파일 업로드", "Upload SDF File", lang), type=["sdf", "mol"])
+                if uploaded is not None and st.button(tr("🧪 업로드 SDF 준비", "🧪 Prepare Uploaded SDF", lang)):
                     tmp_sdf = WORK_ROOT / rec.pdb_id / uploaded.name
                     tmp_sdf.parent.mkdir(parents=True, exist_ok=True)
                     tmp_sdf.write_bytes(uploaded.getvalue())
-                    with st.spinner("SDF 로드 & Meeko 변환 중..."):
+                    with st.spinner(tr("SDF 로드 & Meeko 변환 중...", "Loading SDF & converting via Meeko...", lang)):
                         lig = prepare_ligand_from_sdf(
                             sdf_path=tmp_sdf,
                             output_dir=WORK_ROOT / rec.pdb_id,
@@ -1505,39 +1618,78 @@ def main() -> None:
                             apply_ph_protonation=apply_ph,
                         )
                         st.session_state["prepared_ligand"] = lig
-                    st.success(f"리간드 `{lig.name}` 준비 완료 (회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})")
+                    st.success(
+                        tr(
+                            f"리간드 `{lig.name}` 준비 완료 (회전결합: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})",
+                            f"Ligand `{lig.name}` ready (Rotatable bonds: {lig.num_rotatable_bonds}, Net Charge: {lig.net_charge:+d})",
+                            lang,
+                        )
+                    )
 
             cur_lig: Optional[PreparedLigand] = st.session_state["prepared_ligand"]
             if cur_lig is not None:
                 props = compute_ligand_properties(cur_lig.smiles)
                 if props is not None:
                     pm1, pm2, pm3, pm4, pm5, pm6 = st.columns(6)
-                    pm1.metric("순전하 (pH)", f"{props.net_charge:+d}")
-                    pm2.metric("회전 결합", f"{cur_lig.num_rotatable_bonds}")
+                    pm1.metric(tr("순전하 (pH)", "Net Charge", lang), f"{props.net_charge:+d}")
+                    pm2.metric(tr("회전 결합", "Rot. Bonds", lang), f"{cur_lig.num_rotatable_bonds}")
                     pm3.metric("MW", f"{props.mw:.1f}")
                     pm4.metric("cLogP", f"{props.clogp:.2f}")
                     pm5.metric("TPSA", f"{props.tpsa:.1f} Å²")
-                    pm6.metric("Lipinski Ro5", "✅ Pass" if props.lipinski_pass else f"⚠️ 위반 {props.lipinski_violations}")
-                _, comp_warn = recommended_exhaustiveness(cur_lig.num_rotatable_bonds)
+                    pm6.metric(
+                        "Lipinski Ro5",
+                        "✅ Pass"
+                        if props.lipinski_pass
+                        else tr(f"⚠️ 위반 {props.lipinski_violations}", f"⚠️ {props.lipinski_violations} viol.", lang),
+                    )
+                comp_warn = format_complexity_warn(cur_lig.num_rotatable_bonds, lang)
                 if comp_warn:
                     st.warning(f"⚠️ {comp_warn}")
                 if cur_lig.ph_protonated and cur_lig.input_smiles and cur_lig.smiles != cur_lig.input_smiles:
-                    st.caption(f"이온화 반영 SMILES (pH {cur_lig.ph:.1f}): `{cur_lig.smiles}`")
+                    st.caption(
+                        tr(
+                            f"이온화 반영 SMILES (pH {cur_lig.ph:.1f}): `{cur_lig.smiles}`",
+                            f"Ionized SMILES (pH {cur_lig.ph:.1f}): `{cur_lig.smiles}`",
+                            lang,
+                        )
+                    )
 
             st.divider()
-            st.subheader("결합 부위(Docking Box) 설정 & Apo 포켓 자동 탐지")
+            st.subheader(tr("결합 부위(Docking Box) 설정 & Apo 포켓 자동 탐지", "Binding Site (Docking Box) & Apo Pocket Detection", lang))
 
             pk_c1, pk_c2 = st.columns([1.8, 3.2], vertical_alignment="center")
-            if pk_c1.button("🔎 결합 포켓 자동 탐지 (Druggability)", use_container_width=True):
-                with st.spinner("SAS 3.1 Å LIGSITE PSP + 소수성·방향족 Druggability 포켓 탐색 중..."):
+            if pk_c1.button(tr("🔎 결합 포켓 자동 탐지 (Druggability)", "🔎 Detect Binding Pockets (Druggability)", lang), use_container_width=True):
+                with st.spinner(
+                    tr(
+                        "SAS 3.1 Å LIGSITE PSP + 소수성·방향족 Druggability 포켓 탐색 중...",
+                        "Running SAS 3.1 Å LIGSITE PSP + chemical druggability pocket scan...",
+                        lang,
+                    )
+                ):
                     detected_pockets = detect_binding_pockets(rec.receptor_pdb_path, top_n=5)
                     st.session_state["detected_pockets"] = detected_pockets
                 if detected_pockets:
-                    st.success(f"상위 결합 포켓 {len(detected_pockets)}개를 탐지했습니다!")
+                    st.success(
+                        tr(
+                            f"상위 결합 포켓 {len(detected_pockets)}개를 탐지했습니다!",
+                            f"Detected top {len(detected_pockets)} binding pockets!",
+                            lang,
+                        )
+                    )
                 else:
-                    st.warning("뚜렷한 매몰 포켓을 찾지 못했습니다. 좌표를 직접 지정해 주세요.")
+                    st.warning(
+                        tr(
+                            "뚜렷한 매몰 포켓을 찾지 못했습니다. 좌표를 직접 지정해 주세요.",
+                            "No buried pocket found. Please set Docking Box coordinates manually.",
+                            lang,
+                        )
+                    )
             pk_c2.caption(
-                "소수성·방향족·극성 앵커·금속이온을 함께 반영하는 Druggability 스코어로 얕은 Apo 포켓도 우선 탐지합니다."
+                tr(
+                    "소수성·방향족·극성 앵커·금속이온을 함께 반영하는 Druggability 스코어로 얕은 Apo 포켓도 우선 탐지합니다.",
+                    "Chemical druggability scoring (hydrophobic/aromatic/polar/metal anchors) prioritizes true ligandable Apo pockets.",
+                    lang,
+                )
             )
 
             pockets: List[DetectedPocket] = st.session_state["detected_pockets"]
@@ -1549,10 +1701,10 @@ def main() -> None:
                                 "Pocket": f"#{p.rank}",
                                 "Druggability (0–1)": p.druggability_score,
                                 "Score": p.score,
-                                "부피 (Å³)": p.volume_a3,
-                                "매몰도 (/7)": p.buriedness,
+                                tr("부피 (Å³)", "Volume (Å³)", lang): p.volume_a3,
+                                tr("매몰도 (/7)", "Buriedness (/7)", lang): p.buriedness,
                                 "Center (X, Y, Z)": f"({p.center[0]:.2f}, {p.center[1]:.2f}, {p.center[2]:.2f})",
-                                "주요 포켓 잔기": ", ".join(p.lining_residues[:8]),
+                                tr("주요 포켓 잔기", "Lining Residues", lang): ", ".join(p.lining_residues[:8]),
                             }
                             for p in pockets
                         ]
@@ -1562,14 +1714,14 @@ def main() -> None:
                 )
                 ap1, ap2 = st.columns([2, 1.5], vertical_alignment="bottom")
                 chosen_pk_idx = ap1.selectbox(
-                    "Docking Box에 적용할 탐지 포켓 선택",
+                    tr("Docking Box에 적용할 탐지 포켓 선택", "Choose Detected Pocket for Docking Box", lang),
                     options=list(range(len(pockets))),
                     format_func=lambda i: (
                         f"Pocket #{pockets[i].rank} — Druggability {pockets[i].druggability_score:.2f}, "
-                        f"Score {pockets[i].score:.0f}, 부피 {pockets[i].volume_a3:.0f} Å³ ({', '.join(pockets[i].lining_residues[:4])})"
+                        f"Score {pockets[i].score:.0f}, {tr('부피', 'Vol', lang)} {pockets[i].volume_a3:.0f} Å³ ({', '.join(pockets[i].lining_residues[:4])})"
                     ),
                 )
-                if ap2.button("✅ 선택한 포켓을 Docking Box에 적용", type="primary", use_container_width=True):
+                if ap2.button(tr("✅ 선택한 포켓을 Docking Box에 적용", "✅ Apply Selected Pocket to Box", lang), type="primary", use_container_width=True):
                     st.session_state["docking_box"] = pockets[chosen_pk_idx].to_docking_box()
                     st.session_state["box_version"] += 1
                     st.rerun()
@@ -1589,7 +1741,13 @@ def main() -> None:
                 if rec.reference_ligand_sdf_path and Path(rec.reference_ligand_sdf_path).exists()
                 else None
             )
-            st.caption("초록색: 공결정 기준 리간드 | 노란 박스: Docking 탐색 영역")
+            st.caption(
+                tr(
+                    "초록색: 공결정 기준 리간드 | 노란 박스: Docking 탐색 영역",
+                    "Green: Reference co-crystal ligand | Yellow box: Docking search region",
+                    lang,
+                )
+            )
             render_3dmol_viewer(
                 receptor_pdb_text=rec_pdb_text,
                 box=st.session_state["docking_box"],
@@ -1603,6 +1761,7 @@ def main() -> None:
                 initial_show_box=True,
                 view_storage_key=f"prep_{rec.pdb_id}",
                 height=440,
+                lang=lang,
             )
 
     # ------------------------------------------------------------------
@@ -1612,20 +1771,39 @@ def main() -> None:
         rec = st.session_state["prepared_receptor"]
         lig = st.session_state["prepared_ligand"]
         if rec is None:
-            st.warning("먼저 [2. 구조 전처리 & 포켓/리간드] 탭에서 단백질을 전처리하세요.")
+            st.warning(
+                tr(
+                    "먼저 [2. 구조 전처리 & 포켓/리간드] 탭에서 단백질을 전처리하세요.",
+                    "Please prepare a receptor first in [2. Prep & Pocket / Ligand].",
+                    lang,
+                )
+            )
         else:
             if lig is None and rec.selected_ligand and rec.selected_ligand.smiles:
-                st.info("리간드가 아직 준비되지 않았습니다. 실행 버튼을 누르면 공결정 리간드 SMILES로 자동 준비 후 도킹합니다.")
+                st.info(
+                    tr(
+                        "리간드가 아직 준비되지 않았습니다. 실행 버튼을 누르면 공결정 리간드 SMILES로 자동 준비 후 도킹합니다.",
+                        "No ligand prepared yet. Clicking Run will auto-prepare the co-crystal ligand SMILES before docking.",
+                        lang,
+                    )
+                )
 
             rec_exh = 8
             if lig is not None:
-                rec_exh, comp_warn = recommended_exhaustiveness(lig.num_rotatable_bonds)
+                rec_exh, _ = recommended_exhaustiveness(lig.num_rotatable_bonds)
+                comp_warn = format_complexity_warn(lig.num_rotatable_bonds, lang)
                 if comp_warn:
                     st.warning(f"⚠️ {comp_warn}")
 
             dc1, dc2, dc3 = st.columns(3)
-            exhaustiveness = dc1.slider("Exhaustiveness (정밀도 vs 속도)", min_value=2, max_value=32, value=int(rec_exh), step=2)
-            n_poses = dc2.slider("출력 포즈 개수", min_value=1, max_value=20, value=9)
+            exhaustiveness = dc1.slider(
+                tr("Exhaustiveness (정밀도 vs 속도)", "Exhaustiveness (Accuracy vs Speed)", lang),
+                min_value=2,
+                max_value=32,
+                value=int(rec_exh),
+                step=2,
+            )
+            n_poses = dc2.slider(tr("출력 포즈 개수", "Number of Poses", lang), min_value=1, max_value=20, value=9)
             seed = dc3.number_input("Random Seed", min_value=1, max_value=99999, value=42)
 
             active_box: DockingBox = st.session_state.get("docking_box") or rec.suggested_box
@@ -1639,34 +1817,66 @@ def main() -> None:
             use_metal_coord: Optional[bool] = None
             if detected_metal_sites:
                 metal_summary_str = ", ".join(
-                    f"{m['label']} (단백질 배위 {m['protein_donors']}개)"
+                    f"{m['label']} ({tr('단백질 배위', 'protein donors', lang)} {m['protein_donors']}{tr('개', '', lang)})"
                     for m in detected_metal_sites
                 )
                 use_metal_coord = st.checkbox(
-                    f"🧲 금속 배위 TZ 스코어링 활성화 (AutoDock4Zn 방식 · 박스 내 탐지: {metal_summary_str})",
+                    tr(
+                        f"🧲 금속 배위 TZ 스코어링 활성화 (AutoDock4Zn 방식 · 박스 내 탐지: {metal_summary_str})",
+                        f"🧲 Enable Metal Coordination TZ Scoring (AutoDock4Zn-style · detected: {metal_summary_str})",
+                        lang,
+                    ),
                     value=True,
-                    help="활성 부위 촉매 금속 이온(Zn²⁺/Fe/Cu/Mg/Mn 등)의 열린 배위 자리에 방향성 킬레이션 에너지 우물을 추가합니다.",
+                    help=tr(
+                        "활성 부위 촉매 금속 이온(Zn²⁺/Fe/Cu/Mg/Mn 등)의 열린 배위 자리에 방향성 킬레이션 에너지 우물을 추가합니다.",
+                        "Injects directional chelation wells at open coordination sites of active-site catalytic metals (Zn²⁺/Fe/Cu/Mg/Mn).",
+                        lang,
+                    ),
                 )
 
             # P1 + Phase 5: Flexible Side-Chain Docking (--flex) + Live Torsion Budget Guard
             selected_flex_residues: List[str] = []
-            with st.expander("🤸 유연 측쇄 도킹 (Flexible Side-Chains, Cryptic/유도적합 대응)", expanded=False):
+            with st.expander(
+                tr(
+                    "🤸 유연 측쇄 도킹 (Flexible Side-Chains, Cryptic/유도적합 대응)",
+                    "🤸 Flexible Side-Chain Docking (--flex, Cryptic / Induced-Fit Pockets)",
+                    lang,
+                ),
+                expanded=False,
+            ):
                 st.caption(
-                    "AutoDock Vina 네이티브 `--flex` 모드로 포켓 주변 핵심 잔기 1~4개의 측쇄를 회전 허용합니다 "
-                    "(예: IL-2 Cryptic 포켓 `A:PHE42, A:MET39, A:TYR45`)."
+                    tr(
+                        "AutoDock Vina 네이티브 `--flex` 모드로 포켓 주변 핵심 잔기 1~4개의 측쇄를 회전 허용합니다 "
+                        "(예: IL-2 Cryptic 포켓 `A:PHE42, A:MET39, A:TYR45`).",
+                        "Uses native AutoDock Vina `--flex` to allow 1–4 key pocket side chains to rotate "
+                        "(e.g., IL-2 cryptic pocket `A:PHE42, A:MET39, A:TYR45`).",
+                        lang,
+                    )
                 )
                 flex_cands = list_pocket_flexible_candidates(
                     rec.receptor_pdb_path, center=active_box.center, radius_a=7.5, max_residues=14
                 )
                 cand_labels = [str(c["label"]) for c in flex_cands]
                 chosen_flex = st.multiselect(
-                    "포켓 주변 유연 측쇄 선택 (총 회전 자유도 ≤ 16 권장)",
+                    tr(
+                        "포켓 주변 유연 측쇄 선택 (총 회전 자유도 ≤ 16 권장)",
+                        "Select Flexible Pocket Side Chains (total DOF ≤ 16 recommended)",
+                        lang,
+                    ),
                     options=cand_labels,
                     default=[],
-                    help="거리가 가깝고 부피가 큰 측쇄(PHE/TYR/TRP/ARG/MET/LYS 등) 순으로 자동 정렬됩니다.",
+                    help=tr(
+                        "거리가 가깝고 부피가 큰 측쇄(PHE/TYR/TRP/ARG/MET/LYS 등) 순으로 자동 정렬됩니다.",
+                        "Ranked automatically by proximity and steric bulk (PHE/TYR/TRP/ARG/MET/LYS, etc.).",
+                        lang,
+                    ),
                 )
                 manual_flex_txt = st.text_input(
-                    "직접 잔기 지정 (선택, 쉼표 구분 예: A:PHE42, A:ARG38)",
+                    tr(
+                        "직접 잔기 지정 (선택, 쉼표 구분 예: A:PHE42, A:ARG38)",
+                        "Manual Residue Spec (optional, comma-separated e.g. A:PHE42, A:ARG38)",
+                        lang,
+                    ),
                     value="",
                 )
                 manual_list = [s.strip() for s in re.split(r"[,\s]+", manual_flex_txt) if s.strip()]
@@ -1682,41 +1892,84 @@ def main() -> None:
                         f"{r['label']} (+{r['torsions']})" for r in t_budget["per_residue"]
                     )
                     st.caption(
-                        f"선택 측쇄 자유도 분해: `{per_res_txt}` · "
-                        f"**총 회전 자유도(DOF) = {t_budget['total_torsions']}개** "
-                        f"(리간드 {t_budget['ligand_torsions']} + 측쇄 {t_budget['flex_torsions']}) · "
-                        f"권장 exhaustiveness: `{t_budget['recommended_exhaustiveness']}`"
+                        tr(
+                            f"선택 측쇄 자유도 분해: `{per_res_txt}` · "
+                            f"**총 회전 자유도(DOF) = {t_budget['total_torsions']}개** "
+                            f"(리간드 {t_budget['ligand_torsions']} + 측쇄 {t_budget['flex_torsions']}) · "
+                            f"권장 exhaustiveness: `{t_budget['recommended_exhaustiveness']}`",
+                            f"Side-chain torsion breakdown: `{per_res_txt}` · "
+                            f"**Total Rotatable DOF = {t_budget['total_torsions']}** "
+                            f"(ligand {t_budget['ligand_torsions']} + side chains {t_budget['flex_torsions']}) · "
+                            f"Recommended exhaustiveness: `{t_budget['recommended_exhaustiveness']}`",
+                            lang,
+                        )
                     )
+                    budget_msg = format_torsion_budget_msg(t_budget, lang)
                     if t_budget["level"] == "high":
-                        st.error(f"🚨 {t_budget['message']}")
+                        st.error(f"🚨 {budget_msg}")
                     elif t_budget["level"] == "caution":
-                        st.warning(f"⚠️ {t_budget['message']}")
+                        st.warning(f"⚠️ {budget_msg}")
                     else:
-                        st.success(f"✅ {t_budget['message']}")
+                        st.success(f"✅ {budget_msg}")
 
             # P1 + P2 + Phase 5: Advanced Docking Modes (Multi-Pocket Apo, NMR/OpenMM-MD/Boltz-2 Ensemble, Multi-Microstate)
-            with st.expander("🧭 고급 탐색 모드 (Apo 다중 포켓 · NMR/로컬 MD/Boltz-2 Ensemble · 다중 pH 미소상태)", expanded=False):
-                adv_t1, adv_t2, adv_t3 = st.tabs(["🔎 Apo 다중 포켓 탐색", "🧬 Ensemble 도킹 (NMR / MD·Boltz-2)", "⚗️ 다중 pH 미소상태"])
+            with st.expander(
+                tr(
+                    "🧭 고급 탐색 모드 (Apo 다중 포켓 · NMR/로컬 MD/Boltz-2 Ensemble · 다중 pH 미소상태)",
+                    "🧭 Advanced Search Modes (Apo Multi-Pocket · NMR/Local MD/Boltz-2 Ensemble · Multi-pH Microstates)",
+                    lang,
+                ),
+                expanded=False,
+            ):
+                adv_t1, adv_t2, adv_t3 = st.tabs(
+                    [
+                        tr("🔎 Apo 다중 포켓 탐색", "🔎 Apo Multi-Pocket", lang),
+                        tr("🧬 Ensemble 도킹 (NMR / MD·Boltz-2)", "🧬 Ensemble Docking (NMR / MD·Boltz-2)", lang),
+                        tr("⚗️ 다중 pH 미소상태", "⚗️ Multi-pH Microstates", lang),
+                    ]
+                )
 
                 with adv_t1:
-                    st.caption("Apo 단백질에서 Druggability 상위 포켓(Top-K)에 자동 도킹해 최저 ΔG 포켓을 자동 선별합니다.")
-                    mp_k = st.slider("탐색할 상위 포켓 수 (Top-K)", min_value=2, max_value=5, value=3, key="mp_top_k")
-                    run_mp_clicked = st.button("🔎 Top-K Apo 다중 포켓 자동 도킹 실행", use_container_width=True)
+                    st.caption(
+                        tr(
+                            "Apo 단백질에서 Druggability 상위 포켓(Top-K)에 자동 도킹해 최저 ΔG 포켓을 자동 선별합니다.",
+                            "Automatically docks into the Top-K druggable Apo pockets and selects the lowest-ΔG binding site.",
+                            lang,
+                        )
+                    )
+                    mp_k = st.slider(
+                        tr("탐색할 상위 포켓 수 (Top-K)", "Top-K Pockets to Dock", lang),
+                        min_value=2,
+                        max_value=5,
+                        value=3,
+                        key="mp_top_k",
+                    )
+                    run_mp_clicked = st.button(
+                        tr("🔎 Top-K Apo 다중 포켓 자동 도킹 실행", "🔎 Run Top-K Apo Multi-Pocket Docking", lang),
+                        use_container_width=True,
+                    )
 
                 with adv_t2:
                     st.caption(
-                        "NMR 다중 모델(예: 1Z1M 24모델), 로컬 OpenMM 암묵 용매(GBn2) 단기 MD 이완 스냅샷, "
-                        "또는 외부 MD 궤적(.pdb 다중 프레임)·Boltz-2/Chai-1/AlphaFold3 예측 구조들에 일괄 도킹해 최적 컨포메이션을 선별합니다."
+                        tr(
+                            "NMR 다중 모델(예: 1Z1M 24모델), 로컬 OpenMM 암묵 용매(OBC2) 단기 MD 이완 스냅샷, "
+                            "또는 외부 MD 궤적(.pdb 다중 프레임)·Boltz-2/Chai-1/AlphaFold3 예측 구조들에 일괄 도킹해 최적 컨포메이션을 선별합니다.",
+                            "Dock across NMR multi-model ensembles (e.g., 1Z1M), locally generated OpenMM implicit-solvent (OBC2) MD snapshots, "
+                            "or uploaded MD trajectories (.pdb) & Boltz-2/Chai-1/AlphaFold3 structures to select the best conformation.",
+                            lang,
+                        )
                     )
+                    ens_mode_labels = {
+                        "nmr": tr("현재 구조의 NMR 다중 모델 자동 추출", "Extract NMR Multi-Model Ensemble from Current Structure", lang),
+                        "local_md": tr("로컬 OpenMM 단기 MD 컨포머 자동 생성 (OBC2 암묵 용매)", "Generate Local OpenMM Short MD Conformers (OBC2 Implicit Solvent)", lang),
+                        "external": tr("외부 MD 궤적(.pdb) · Boltz-2/Chai-1/AF3 스냅샷 업로드", "Upload External MD Trajectory (.pdb) or Boltz-2/Chai-1/AF3 Snapshots", lang),
+                    }
                     ens_mode = st.radio(
-                        "Ensemble 입력 소스",
-                        options=[
-                            "현재 구조의 NMR 다중 모델 자동 추출",
-                            "로컬 OpenMM 단기 MD 컨포머 자동 생성 (OBC2 암묵 용매)",
-                            "외부 MD 궤적(.pdb) · Boltz-2/Chai-1/AF3 스냅샷 업로드",
-                        ],
+                        tr("Ensemble 입력 소스", "Ensemble Source", lang),
+                        options=["nmr", "local_md", "external"],
+                        format_func=lambda k: ens_mode_labels[k],
                         horizontal=False,
-                        key="ens_mode",
+                        key="ens_mode_key",
                     )
                     ens_max_models = 4
                     md_n_snaps = 3
@@ -1724,55 +1977,80 @@ def main() -> None:
                     md_temp_k = 330.0
                     ens_uploads = None
 
-                    if ens_mode.startswith("현재"):
+                    if ens_mode == "nmr":
                         ens_max_models = st.slider(
-                            "추출할 NMR 대표 모델 수",
+                            tr("추출할 NMR 대표 모델 수", "Representative NMR Models", lang),
                             min_value=2,
                             max_value=12,
                             value=min(6, max(2, rec.num_models)),
                             key="ens_max_m",
                         )
-                    elif ens_mode.startswith("로컬"):
+                    elif ens_mode == "local_md":
                         st.info(
-                            "CPU에서 OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff · 4 fs HMR)로 Cα 약한 구속 조건 하에 "
-                            "단기 Langevin MD를 돌려 포켓 루프와 측쇄가 이완된 컨포머를 빠르게 생성합니다."
+                            tr(
+                                "CPU에서 OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff · 4 fs HMR)로 Cα 약한 구속 조건 하에 "
+                                "단기 Langevin MD를 돌려 포켓 루프와 측쇄가 이완된 컨포머를 빠르게 생성합니다.",
+                                "Runs fast OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff, 4 fs HMR) Langevin MD on CPU "
+                                "with gentle Cα restraints to relax pocket loops and side chains.",
+                                lang,
+                            )
                         )
                         mc1, mc2, mc3 = st.columns(3)
-                        md_n_snaps = mc1.slider("생성 스냅샷 수", min_value=2, max_value=6, value=3, key="md_n_snaps")
-                        md_steps = mc2.slider("스냅샷당 MD 스텝 (4 fs/step)", min_value=50, max_value=300, value=125, step=25, key="md_steps")
-                        md_temp_k = mc3.slider("시뮬레이션 온도 (K)", min_value=300, max_value=360, value=330, step=10, key="md_temp")
+                        md_n_snaps = mc1.slider(tr("생성 스냅샷 수", "Snapshots", lang), min_value=2, max_value=6, value=3, key="md_n_snaps")
+                        md_steps = mc2.slider(tr("스냅샷당 MD 스텝 (4 fs/step)", "MD Steps / Snapshot (4 fs)", lang), min_value=50, max_value=300, value=125, step=25, key="md_steps")
+                        md_temp_k = mc3.slider(tr("시뮬레이션 온도 (K)", "Temperature (K)", lang), min_value=300, max_value=360, value=330, step=10, key="md_temp")
                     else:
                         ens_max_models = st.slider(
-                            "다중 프레임 PDB 파일당 최대 추출 프레임 수",
+                            tr("다중 프레임 PDB 파일당 최대 추출 프레임 수", "Max Frames per Multi-Model PDB", lang),
                             min_value=2,
                             max_value=12,
                             value=6,
                             key="ens_max_ext",
                         )
                         ens_uploads = st.file_uploader(
-                            "외부 MD 궤적 1개(다중 MODEL .pdb) 또는 Boltz-2/Chai-1/AF3 스냅샷 여러 개 업로드 (.pdb / .cif)",
+                            tr(
+                                "외부 MD 궤적 1개(다중 MODEL .pdb) 또는 Boltz-2/Chai-1/AF3 스냅샷 여러 개 업로드 (.pdb / .cif)",
+                                "Upload a multi-MODEL MD trajectory (.pdb) or multiple Boltz-2/Chai-1/AF3 structures (.pdb / .cif)",
+                                lang,
+                            ),
                             type=["pdb", "cif", "mmcif"],
                             accept_multiple_files=True,
                             key="ens_files",
                         )
 
+                    ens_box_labels = {
+                        "fixed": tr("현재 지정된 Docking Box 유지", "Keep Current Docking Box", lang),
+                        "auto_pocket": tr("각 모델마다 Apo 1순위 포켓 자동 탐지", "Auto-Detect Top-1 Apo Pocket per Model", lang),
+                    }
                     ens_box_mode = st.radio(
-                        "각 컨포메이션의 도킹 박스 기준",
-                        options=["현재 지정된 Docking Box 유지", "각 모델마다 Apo 1순위 포켓 자동 탐지"],
+                        tr("각 컨포메이션의 도킹 박스 기준", "Docking Box Strategy per Conformation", lang),
+                        options=["fixed", "auto_pocket"],
+                        format_func=lambda k: ens_box_labels[k],
                         horizontal=True,
-                        key="ens_box_mode",
+                        key="ens_box_mode_key",
                     )
-                    run_ens_clicked = st.button("🧬 Ensemble 도킹 실행", use_container_width=True)
+                    run_ens_clicked = st.button(tr("🧬 Ensemble 도킹 실행", "🧬 Run Ensemble Docking", lang), use_container_width=True)
 
                 with adv_t3:
-                    st.caption("Dimorphite-DL이 생성한 상위 pH 7.4 이온화 상태들을 모두 도킹해 최저 ΔG 상태를 자동 선별합니다.")
-                    ms_max = st.slider("테스트할 최대 미소상태 수", min_value=2, max_value=6, value=4, key="ms_max_n")
-                    run_ms_clicked = st.button("⚗️ 다중 pH 미소상태 자동 도킹 실행", use_container_width=True)
+                    st.caption(
+                        tr(
+                            "Dimorphite-DL이 생성한 상위 pH 7.4 이온화 상태들을 모두 도킹해 최저 ΔG 상태를 자동 선별합니다.",
+                            "Docks top Dimorphite-DL pH 7.4 ionization microstates and selects the lowest-ΔG state.",
+                            lang,
+                        )
+                    )
+                    ms_max = st.slider(tr("테스트할 최대 미소상태 수", "Max Microstates to Test", lang), min_value=2, max_value=6, value=4, key="ms_max_n")
+                    run_ms_clicked = st.button(
+                        tr("⚗️ 다중 pH 미소상태 자동 도킹 실행", "⚗️ Run Multi-pH Microstate Docking", lang),
+                        use_container_width=True,
+                    )
 
             # Side-by-side Run Button + Real-Time Progress Bar
             btn_col, prog_col = st.columns([1.2, 2.8], vertical_alignment="center")
             run_clicked = btn_col.button(
-                "🚀 AutoDock Vina 도킹 실행", type="primary", use_container_width=True
+                tr("🚀 AutoDock Vina 도킹 실행", "🚀 Run AutoDock Vina Docking", lang),
+                type="primary",
+                use_container_width=True,
             )
             progress_slot = prog_col.empty()
 
@@ -1781,7 +2059,7 @@ def main() -> None:
                 if cur_l is not None:
                     return cur_l
                 if rec.selected_ligand and rec.selected_ligand.smiles:
-                    on_prog(0.02, "공결정 리간드 3D Conformer 생성 중...")
+                    on_prog(0.02, tr("공결정 리간드 3D Conformer 생성 중...", "Generating 3D conformer from co-crystal SMILES...", lang))
                     built = prepare_ligand_from_smiles(
                         smiles=rec.selected_ligand.smiles,
                         name=f"{rec.selected_ligand.resname}_redock",
@@ -1791,11 +2069,11 @@ def main() -> None:
                     st.session_state["prepared_ligand"] = built
                     return built
                 progress_slot.empty()
-                st.error("리간드를 먼저 준비해 주세요.")
+                st.error(tr("리간드를 먼저 준비해 주세요.", "Please prepare a ligand first.", lang))
                 st.stop()
 
             if run_clicked:
-                progress_bar = progress_slot.progress(0.0, text="도킹 초기화 중...")
+                progress_bar = progress_slot.progress(0.0, text=tr("도킹 초기화 중...", "Initializing docking...", lang))
 
                 def _on_progress(frac: float, message: str) -> None:
                     progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
@@ -1816,10 +2094,10 @@ def main() -> None:
                     progress_callback=_on_progress,
                 )
                 st.session_state["docking_result"] = result
-                st.success(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
+                st.success(tr(f"도킹 완료! ({result.elapsed_seconds:.2f}초 소요)", f"Docking complete! ({result.elapsed_seconds:.2f} s)", lang))
 
             elif run_mp_clicked:
-                progress_bar = progress_slot.progress(0.0, text="Apo 다중 포켓 탐색 초기화 중...")
+                progress_bar = progress_slot.progress(0.0, text=tr("Apo 다중 포켓 탐색 초기화 중...", "Initializing Apo multi-pocket scan...", lang))
 
                 def _on_mp_prog(frac: float, message: str) -> None:
                     progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
@@ -1827,11 +2105,11 @@ def main() -> None:
                 lig = _ensure_ligand(_on_mp_prog)
                 cur_pockets: List[DetectedPocket] = st.session_state["detected_pockets"]
                 if not cur_pockets:
-                    _on_mp_prog(0.05, "Druggability Apo 포켓 탐지 중...")
+                    _on_mp_prog(0.05, tr("Druggability Apo 포켓 탐지 중...", "Detecting druggable Apo pockets...", lang))
                     cur_pockets = detect_binding_pockets(rec.receptor_pdb_path, top_n=max(5, int(mp_k)))
                     st.session_state["detected_pockets"] = cur_pockets
                 if not cur_pockets:
-                    st.error("탐지된 Apo 포켓이 없습니다.")
+                    st.error(tr("탐지된 Apo 포켓이 없습니다.", "No Apo pockets detected.", lang))
                 else:
                     result = dock_multi_pocket(
                         receptor=rec,
@@ -1849,21 +2127,26 @@ def main() -> None:
                     )
                     st.session_state["docking_result"] = result
                     st.session_state["docking_box"] = result.box
-                    st.success(f"다중 포켓 도킹 완료! ({result.elapsed_seconds:.2f}초 소요)")
+                    st.success(tr(f"다중 포켓 도킹 완료! ({result.elapsed_seconds:.2f}초 소요)", f"Multi-pocket docking complete! ({result.elapsed_seconds:.2f} s)", lang))
 
             elif run_ens_clicked:
-                progress_bar = progress_slot.progress(0.0, text="Ensemble 도킹 초기화 중...")
+                progress_bar = progress_slot.progress(0.0, text=tr("Ensemble 도킹 초기화 중...", "Initializing ensemble docking...", lang))
 
                 def _on_ens_prog(frac: float, message: str) -> None:
                     progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
 
                 lig = _ensure_ligand(_on_ens_prog)
                 ens_receptors = []
-                if ens_mode.startswith("현재"):
+                if ens_mode == "nmr":
                     if rec.num_models <= 1:
                         st.warning(
-                            "현재 구조는 단일 모델입니다. '로컬 OpenMM 단기 MD 컨포머 자동 생성' 또는 "
-                            "'외부 MD/Boltz-2 스냅샷 업로드' 모드를 사용하거나 NMR PDB(예: 1Z1M)를 불러오세요."
+                            tr(
+                                "현재 구조는 단일 모델입니다. '로컬 OpenMM 단기 MD 컨포머 자동 생성' 또는 "
+                                "'외부 MD/Boltz-2 스냅샷 업로드' 모드를 사용하거나 NMR PDB(예: 1Z1M)를 불러오세요.",
+                                "Current structure has only 1 model. Use 'Local OpenMM Short MD Conformers', "
+                                "'Upload External Snapshots', or load a multi-model NMR PDB (e.g., 1Z1M).",
+                                lang,
+                            )
                         )
                     else:
                         ens_receptors = prepare_nmr_ensemble(
@@ -1876,7 +2159,7 @@ def main() -> None:
                             keep_waters=rec.kept_waters,
                             progress_callback=_on_ens_prog,
                         )
-                elif ens_mode.startswith("로컬"):
+                elif ens_mode == "local_md":
                     ens_receptors = [("Original (0.00 ps)", rec)] + generate_openmm_md_snapshots(
                         receptor_pdb=rec.receptor_pdb_path,
                         output_dir=WORK_ROOT / rec.pdb_id / "openmm_md_ensemble",
@@ -1904,10 +2187,16 @@ def main() -> None:
                         progress_callback=_on_ens_prog,
                     )
                 else:
-                    st.warning("다중 프레임 MD 궤적(`.pdb`) 1개 이상 또는 스냅샷(`.pdb`/`.cif`) 파일들을 업로드해 주세요.")
+                    st.warning(
+                        tr(
+                            "다중 프레임 MD 궤적(`.pdb`) 1개 이상 또는 스냅샷(`.pdb`/`.cif`) 파일들을 업로드해 주세요.",
+                            "Please upload a multi-frame MD trajectory (`.pdb`) or structure snapshots (`.pdb`/`.cif`).",
+                            lang,
+                        )
+                    )
 
                 if ens_receptors:
-                    use_fixed_box = ens_box_mode.startswith("현재")
+                    use_fixed_box = ens_box_mode == "fixed"
                     result = dock_ensemble(
                         receptors=ens_receptors,
                         ligand=lig,
@@ -1921,10 +2210,16 @@ def main() -> None:
                         progress_callback=_on_ens_prog,
                     )
                     st.session_state["docking_result"] = result
-                    st.success(f"Ensemble 도킹 완료! ({len(ens_receptors)}개 컨포메이션, {result.elapsed_seconds:.2f}초)")
+                    st.success(
+                        tr(
+                            f"Ensemble 도킹 완료! ({len(ens_receptors)}개 컨포메이션, {result.elapsed_seconds:.2f}초)",
+                            f"Ensemble docking complete! ({len(ens_receptors)} conformations, {result.elapsed_seconds:.2f} s)",
+                            lang,
+                        )
+                    )
 
             elif run_ms_clicked:
-                progress_bar = progress_slot.progress(0.0, text="다중 pH 미소상태 도킹 초기화 중...")
+                progress_bar = progress_slot.progress(0.0, text=tr("다중 pH 미소상태 도킹 초기화 중...", "Initializing multi-pH microstate docking...", lang))
 
                 def _on_ms_prog(frac: float, message: str) -> None:
                     progress_bar.progress(min(1.0, max(0.0, float(frac))), text=message)
@@ -1950,25 +2245,40 @@ def main() -> None:
                 st.session_state["prepared_ligand"] = best_lig
                 st.session_state["docking_result"] = result
                 st.dataframe(pd.DataFrame(ms_rows), use_container_width=True, hide_index=True)
-                st.success(f"다중 미소상태 도킹 완료! 최적 전하 q={best_lig.net_charge:+d}")
+                st.success(
+                    tr(
+                        f"다중 미소상태 도킹 완료! 최적 전하 q={best_lig.net_charge:+d}",
+                        f"Multi-microstate docking complete! Best charge q={best_lig.net_charge:+d}",
+                        lang,
+                    )
+                )
             else:
                 prev_res: Optional[DockingResult] = st.session_state["docking_result"]
                 if prev_res is not None:
-                    progress_slot.progress(1.0, text=f"최근 도킹 완료 ({prev_res.elapsed_seconds:.2f}s)")
+                    progress_slot.progress(
+                        1.0,
+                        text=tr(f"최근 도킹 완료 ({prev_res.elapsed_seconds:.2f}s)", f"Last docking complete ({prev_res.elapsed_seconds:.2f}s)", lang),
+                    )
                 else:
-                    progress_slot.caption("대기 중 — 실행 버튼을 누르면 실시간 진행률이 여기에 표시됩니다.")
+                    progress_slot.caption(
+                        tr(
+                            "대기 중 — 실행 버튼을 누르면 실시간 진행률이 여기에 표시됩니다.",
+                            "Idle — click Run to view real-time docking progress here.",
+                            lang,
+                        )
+                    )
 
             res: Optional[DockingResult] = st.session_state["docking_result"]
             if res is not None and res.poses:
                 top1 = res.poses[0]
                 k1, k2, k3 = st.columns(3)
-                k1.metric("Top-1 친화도 (ΔG)", f"{top1.affinity_kcal_mol:.2f} kcal/mol")
+                k1.metric(tr("Top-1 친화도 (ΔG)", "Top-1 Affinity (ΔG)", lang), f"{top1.affinity_kcal_mol:.2f} kcal/mol")
                 k2.metric(
                     "Top-1 Redocking RMSD",
                     f"{top1.rmsd_to_reference:.3f} Å" if top1.rmsd_to_reference is not None else "N/A",
                     delta="PASS (< 2.0 Å)" if (top1.rmsd_to_reference is not None and top1.rmsd_to_reference < 2.0) else None,
                 )
-                k3.metric("실행 시간", f"{res.elapsed_seconds:.2f} s")
+                k3.metric(tr("실행 시간", "Elapsed Time", lang), f"{res.elapsed_seconds:.2f} s")
 
                 if res.metal_coordination_active:
                     if res.metal_coordination_info:
@@ -1976,20 +2286,32 @@ def main() -> None:
                         for mc in res.metal_coordination_info:
                             d_val = mc.get("coord_dist_a")
                             d_str = f"{float(d_val):.2f} Å" if d_val is not None else "N/A"
-                            flag = "✅ 직접 배위" if mc.get("coordinated") else "⚠️ 비배위"
+                            flag = tr("✅ 직접 배위", "✅ Coordinated", lang) if mc.get("coordinated") else tr("⚠️ 비배위", "⚠️ Uncoordinated", lang)
                             mc_badges.append(
                                 f"`{mc.get('label', mc.get('metal', 'METAL'))}` ↔ `{mc.get('closest_ligand_atom', '?')}` ({d_str} · {flag})"
                             )
-                        st.info("🧲 금속 배위 TZ 스코어링 적용됨: " + " | ".join(mc_badges))
+                        st.info(tr("🧲 금속 배위 TZ 스코어링 적용됨: ", "🧲 Metal Coordination TZ Active: ", lang) + " | ".join(mc_badges))
                     else:
-                        st.info("🧲 금속 배위 TZ 스코어링 적용됨 (AutoDock4Zn 방향성 그리드 보강)")
+                        st.info(
+                            tr(
+                                "🧲 금속 배위 TZ 스코어링 적용됨 (AutoDock4Zn 방향성 그리드 보강)",
+                                "🧲 Metal Coordination TZ Scoring Active (AutoDock4Zn directional grid)",
+                                lang,
+                            )
+                        )
                 if res.flexible_residues:
-                    st.info(f"🤸 유연 측쇄 적용됨: `{', '.join(res.flexible_residues)}` (아래 3D 뷰어에 회전된 측쇄 반영)")
+                    st.info(
+                        tr(
+                            f"🤸 유연 측쇄 적용됨: `{', '.join(res.flexible_residues)}` (아래 3D 뷰어에 회전된 측쇄 반영)",
+                            f"🤸 Flexible Side Chains Active: `{', '.join(res.flexible_residues)}` (moved side chains shown in 3D below)",
+                            lang,
+                        )
+                    )
                 if res.multi_pocket_summary:
-                    with st.expander("🔎 다중 포켓 탐색 비교 결과", expanded=True):
+                    with st.expander(tr("🔎 다중 포켓 탐색 비교 결과", "🔎 Multi-Pocket Docking Comparison", lang), expanded=True):
                         st.dataframe(pd.DataFrame(res.multi_pocket_summary), use_container_width=True, hide_index=True)
                 if res.ensemble_summary:
-                    with st.expander("🧬 Ensemble 컨포메이션 비교 결과", expanded=True):
+                    with st.expander(tr("🧬 Ensemble 컨포메이션 비교 결과", "🧬 Ensemble Conformation Comparison", lang), expanded=True):
                         st.dataframe(
                             pd.DataFrame(
                                 [
@@ -1997,7 +2319,7 @@ def main() -> None:
                                         "Conformation": r["conformation"],
                                         "Top-1 ΔG (kcal/mol)": r["top1_affinity_kcal_mol"],
                                         "RMSD (Å)": r["top1_rmsd"],
-                                        "소요 (s)": r["elapsed_s"],
+                                        tr("소요 (s)", "Time (s)", lang): r["elapsed_s"],
                                     }
                                     for r in res.ensemble_summary
                                 ]
@@ -2023,28 +2345,35 @@ def main() -> None:
                 st.dataframe(pose_df, use_container_width=True, hide_index=True)
 
                 st.divider()
-                st.subheader("🔬 3D 포즈 분석")
+                st.subheader(tr("🔬 3D 포즈 분석", "🔬 3D Pose Analysis", lang))
 
                 vc1, vc2, vc3 = st.columns([1.2, 1.3, 2.5])
                 selected_rank = vc1.selectbox(
-                    "확인할 포즈 선택",
+                    tr("확인할 포즈 선택", "Select Pose", lang),
                     options=[p.rank for p in res.poses],
                     index=0,
                 )
-                cutoff_a = vc2.slider("상호작용 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2)
+                cutoff_a = vc2.slider(tr("상호작용 탐색 반경 (Å)", "Interaction Cutoff (Å)", lang), min_value=3.0, max_value=5.0, value=4.0, step=0.2)
+                sel_mode_labels = {
+                    "polar": tr("극성/수소결합 잔기", "Polar / H-bond Residues", lang),
+                    "all": tr("전체 상호작용 잔기", "All Contact Residues", lang),
+                    "manual": tr("직접 선택", "Manual Select", lang),
+                }
                 select_mode = vc3.radio(
-                    "작용기 표시 영역",
-                    options=["극성/수소결합 잔기", "전체 상호작용 잔기", "직접 선택"],
+                    tr("작용기 표시 영역", "Highlighted Residues", lang),
+                    options=["polar", "all", "manual"],
+                    format_func=lambda k: sel_mode_labels[k],
                     horizontal=True,
+                    key="tab3_select_mode",
                 )
 
                 pose_sdf_text = extract_single_pose_sdf(res.docked_sdf_path, pose_rank=selected_rank)
                 contacts = find_binding_contacts(res.receptor_pdb_path, pose_sdf_text, cutoff_a=float(cutoff_a))
 
                 polar_contacts = [c for c in contacts if "Polar" in c.contact_type]
-                if select_mode == "극성/수소결합 잔기":
+                if select_mode == "polar":
                     highlighted = polar_contacts if polar_contacts else contacts[:6]
-                elif select_mode == "전체 상호작용 잔기":
+                elif select_mode == "all":
                     highlighted = contacts
                 else:
                     label_map = {
@@ -2056,7 +2385,7 @@ def main() -> None:
                         if ("Polar" in c.contact_type) or (c in contacts[:5])
                     ]
                     chosen_labels = st.multiselect(
-                        "작용기로 표시할 단백질 잔기 선택",
+                        tr("작용기로 표시할 단백질 잔기 선택", "Select Protein Residues to Highlight", lang),
                         options=list(label_map.keys()),
                         default=default_labels,
                     )
@@ -2069,12 +2398,12 @@ def main() -> None:
                     else None
                 )
                 legend_parts = [
-                    "하늘색: 도킹 포즈",
-                    "주황색: 선택된 단백질 작용기",
-                    "노란 점선: 수소결합 후보",
+                    tr("하늘색: 도킹 포즈", "Cyan: Docked pose", lang),
+                    tr("주황색: 선택된 단백질 작용기", "Orange: Selected pocket residues", lang),
+                    tr("노란 점선: 수소결합 후보", "Yellow dashed: H-bond candidates", lang),
                 ]
                 if ref_text:
-                    legend_parts.append("초록색: 원본 공결정 리간드")
+                    legend_parts.append(tr("초록색: 원본 공결정 리간드", "Green: Co-crystal ligand", lang))
                 st.caption(" | ".join(legend_parts))
                 render_3dmol_viewer(
                     receptor_pdb_text=rec_pdb_text,
@@ -2092,15 +2421,23 @@ def main() -> None:
                     view_storage_key=f"dock_{rec.pdb_id}_pose{selected_rank}",
                     enable_click_toggle=True,
                     height=540,
+                    lang=lang,
                 )
 
                 if contacts:
-                    with st.expander(f"🔗 결합 포켓 상호작용 잔기 ({cutoff_a:.1f} Å 이내, 총 {len(contacts)}개)", expanded=True):
+                    with st.expander(
+                        tr(
+                            f"🔗 결합 포켓 상호작용 잔기 ({cutoff_a:.1f} Å 이내, 총 {len(contacts)}개)",
+                            f"🔗 Pocket Interaction Residues (within {cutoff_a:.1f} Å, {len(contacts)} total)",
+                            lang,
+                        ),
+                        expanded=True,
+                    ):
                         st.dataframe(
                             pd.DataFrame(
                                 [
                                     {
-                                        "표시 중": "✅" if c in highlighted else "",
+                                        tr("표시 중", "Shown", lang): "✅" if c in highlighted else "",
                                         "Chain": c.chain_id,
                                         "Residue": f"{c.resname} {c.resseq}",
                                         "Receptor Atom": c.closest_receptor_atom,
@@ -2117,7 +2454,7 @@ def main() -> None:
 
                 dl1, dl2 = st.columns(2)
                 dl1.download_button(
-                    "📥 도킹 포즈 전체 다운로드 (.sdf)",
+                    tr("📥 도킹 포즈 전체 다운로드 (.sdf)", "📥 Download All Docked Poses (.sdf)", lang),
                     data=Path(res.docked_sdf_path).read_bytes(),
                     file_name=Path(res.docked_sdf_path).name,
                     mime="chemical/x-mdl-sdfile",
@@ -2127,7 +2464,11 @@ def main() -> None:
                     res.receptor_pdb_path, res.docked_sdf_path, pose_rank=selected_rank
                 )
                 dl2.download_button(
-                    f"📦 Pose #{selected_rank} → OpenMM MD 확장 번들 다운로드 (.zip)",
+                    tr(
+                        f"📦 Pose #{selected_rank} → OpenMM MD 확장 번들 다운로드 (.zip)",
+                        f"📦 Pose #{selected_rank} → OpenMM MD Export Bundle (.zip)",
+                        lang,
+                    ),
                     data=md_zip,
                     file_name=f"{rec.pdb_id.lower()}_pose{selected_rank}_openmm_md.zip",
                     mime="application/zip",
@@ -2138,29 +2479,50 @@ def main() -> None:
     # TAB 4: Multi-Ligand Batch Virtual Screening
     # ------------------------------------------------------------------
     elif active_page == "tab4":
-        st.subheader("🧪 다중 리간드 배치 스크리닝 (Batch Docking)")
+        st.subheader(tr("🧪 다중 리간드 배치 스크리닝 (Batch Docking)", "🧪 Multi-Ligand Batch Virtual Screening", lang))
         rec = st.session_state["prepared_receptor"]
         if rec is None:
-            st.warning("먼저 [2. 구조 전처리 & 포켓/리간드] 탭(또는 왼쪽 Example)에서 단백질을 전처리하세요.")
+            st.warning(
+                tr(
+                    "먼저 [2. 구조 전처리 & 포켓/리간드] 탭(또는 왼쪽 Example)에서 단백질을 전처리하세요.",
+                    "Please prepare a receptor first in [2. Prep & Pocket / Ligand] (or via Example in the sidebar).",
+                    lang,
+                )
+            )
         else:
             batch_box: DockingBox = st.session_state["docking_box"] or rec.suggested_box
             st.caption(
-                f"대상 단백질: **`{st.session_state['selected_pdb_id']}`** (pH {rec.ph:.1f}) · "
-                f"Docking Box 중심: `({batch_box.center[0]:.2f}, {batch_box.center[1]:.2f}, {batch_box.center[2]:.2f})` · "
-                f"크기: `{batch_box.size[0]:.1f} Å`"
+                tr(
+                    f"대상 단백질: **`{st.session_state['selected_pdb_id']}`** (pH {rec.ph:.1f}) · "
+                    f"Docking Box 중심: `({batch_box.center[0]:.2f}, {batch_box.center[1]:.2f}, {batch_box.center[2]:.2f})` · "
+                    f"크기: `{batch_box.size[0]:.1f} Å`",
+                    f"Target Protein: **`{st.session_state['selected_pdb_id']}`** (pH {rec.ph:.1f}) · "
+                    f"Box Center: `({batch_box.center[0]:.2f}, {batch_box.center[1]:.2f}, {batch_box.center[2]:.2f})` · "
+                    f"Size: `{batch_box.size[0]:.1f} Å`",
+                    lang,
+                )
             )
 
+            in_mode_labels = {
+                "smiles": tr("SMILES 목록 직접 입력", "SMILES List Input", lang),
+                "csv": tr("CSV 파일 업로드", "Upload CSV File", lang),
+                "sdf": tr("다중 SDF 파일 업로드", "Upload Multi-Molecule SDF", lang),
+            }
             in_mode = st.radio(
-                "후보 분자 입력 방식",
-                options=["SMILES 목록 직접 입력", "CSV 파일 업로드", "다중 SDF 파일 업로드"],
+                tr("후보 분자 입력 방식", "Candidate Input Mode", lang),
+                options=["smiles", "csv", "sdf"],
+                format_func=lambda k: in_mode_labels[k],
                 horizontal=True,
-                key="batch_input_mode",
+                key="batch_input_mode_key",
             )
 
             candidates: List[BatchCandidateInput] = []
-            if in_mode == "SMILES 목록 직접 입력":
+            if in_mode == "smiles":
                 ex_c1, ex_c2 = st.columns([1.8, 3.2], vertical_alignment="center")
-                if ex_c1.button("📋 예시 분자 4종 채우기 (1HSG 테스트용)", use_container_width=True):
+                if ex_c1.button(
+                    tr("📋 예시 분자 4종 채우기 (1HSG 테스트용)", "📋 Fill 4 Sample Ligands (for 1HSG)", lang),
+                    use_container_width=True,
+                ):
                     st.session_state["batch_smiles_text"] = "\n".join(
                         [
                             "Indinavir_MK1,CC(C)(C)NC(=O)[C@@H]1C[N@@](CC[N@]1C[C@H](C[C@@H](Cc2ccccc2)C(=O)N[C@H]3c4ccccc4C[C@H]3O)O)Cc5cccnc5",
@@ -2169,18 +2531,24 @@ def main() -> None:
                             "Aspirin,CC(=O)Oc1ccccc1C(=O)O",
                         ]
                     )
-                ex_c2.caption("한 줄에 하나씩 `이름,SMILES` 또는 `SMILES`만 입력하세요. (`#`으로 시작하는 줄은 무시)")
+                ex_c2.caption(
+                    tr(
+                        "한 줄에 하나씩 `이름,SMILES` 또는 `SMILES`만 입력하세요. (`#`으로 시작하는 줄은 무시)",
+                        "Enter one molecule per line as `Name,SMILES` or `SMILES` only (lines starting with `#` are ignored).",
+                        lang,
+                    )
+                )
 
                 smiles_text = st.text_area(
-                    "후보 분자 SMILES 목록",
+                    tr("후보 분자 SMILES 목록", "Candidate SMILES List", lang),
                     value=st.session_state["batch_smiles_text"],
                     height=150,
                     placeholder="Compound_A,CC(=O)Oc1ccccc1C(=O)O\nCompound_B,CC(C)Cc1ccc(C(C)C(=O)O)cc1",
                 )
                 st.session_state["batch_smiles_text"] = smiles_text
                 candidates = parse_smiles_text(smiles_text)
-            elif in_mode == "CSV 파일 업로드":
-                csv_up = st.file_uploader("후보 분자 CSV 업로드", type=["csv"], key="batch_csv_up")
+            elif in_mode == "csv":
+                csv_up = st.file_uploader(tr("후보 분자 CSV 업로드", "Upload Candidate CSV", lang), type=["csv"], key="batch_csv_up")
                 if csv_up is not None:
                     raw_csv = csv_up.getvalue()
                     preview_cands, cols = parse_csv_candidates(raw_csv)
@@ -2190,35 +2558,49 @@ def main() -> None:
                             (i for i, c in enumerate(cols) if "smiles" in c.lower() or c.lower() == "smi"),
                             len(cols) - 1,
                         )
-                        smi_col = cc1.selectbox("SMILES 컬럼", options=cols, index=default_smi_i)
-                        name_opts = ["(자동 번호)"] + [c for c in cols if c != smi_col]
+                        smi_col = cc1.selectbox(tr("SMILES 컬럼", "SMILES Column", lang), options=cols, index=default_smi_i)
+                        auto_lbl = tr("(자동 번호)", "(Auto-number)", lang)
+                        name_opts = [auto_lbl] + [c for c in cols if c != smi_col]
                         default_name_i = next(
                             (i for i, c in enumerate(name_opts) if any(k in c.lower() for k in ("name", "id", "compound"))),
                             0,
                         )
-                        name_col_sel = cc2.selectbox("이름/ID 컬럼", options=name_opts, index=default_name_i)
+                        name_col_sel = cc2.selectbox(tr("이름/ID 컬럼", "Name / ID Column", lang), options=name_opts, index=default_name_i)
                         candidates, _ = parse_csv_candidates(
                             raw_csv,
                             smiles_col=smi_col,
-                            name_col=None if name_col_sel == "(자동 번호)" else name_col_sel,
+                            name_col=None if name_col_sel == auto_lbl else name_col_sel,
                         )
             else:
-                sdf_up = st.file_uploader("다중 분자 SDF 업로드", type=["sdf"], key="batch_sdf_up")
+                sdf_up = st.file_uploader(tr("다중 분자 SDF 업로드", "Upload Multi-Molecule SDF", lang), type=["sdf"], key="batch_sdf_up")
                 if sdf_up is not None:
                     candidates = parse_sdf_candidates(sdf_up.getvalue())
 
             if candidates:
-                st.info(f"인식된 후보 분자: **{len(candidates)}개** ({', '.join(c.name for c in candidates[:6])}{' ...' if len(candidates) > 6 else ''})")
+                st.info(
+                    tr(
+                        f"인식된 후보 분자: **{len(candidates)}개** ({', '.join(c.name for c in candidates[:6])}{' ...' if len(candidates) > 6 else ''})",
+                        f"Parsed candidates: **{len(candidates)}** ({', '.join(c.name for c in candidates[:6])}{' ...' if len(candidates) > 6 else ''})",
+                        lang,
+                    )
+                )
 
             bo1, bo2, bo3, bo4 = st.columns([1.4, 1.4, 1.2, 1.0], vertical_alignment="center")
-            batch_exh = bo1.slider("Exhaustiveness (배치 권장: 4~8)", min_value=2, max_value=16, value=4, step=2, key="batch_exh")
-            batch_poses = bo2.slider("분자당 포즈 수", min_value=1, max_value=9, value=3, key="batch_poses")
+            batch_exh = bo1.slider(
+                tr("Exhaustiveness (배치 권장: 4~8)", "Exhaustiveness (Batch rec.: 4–8)", lang),
+                min_value=2,
+                max_value=16,
+                value=4,
+                step=2,
+                key="batch_exh",
+            )
+            batch_poses = bo2.slider(tr("분자당 포즈 수", "Poses / Ligand", lang), min_value=1, max_value=9, value=3, key="batch_poses")
             batch_seed = bo3.number_input("Random Seed", min_value=1, max_value=99999, value=42, key="batch_seed")
-            batch_ph_ion = bo4.checkbox(f"pH {rec.ph:.1f} 이온화", value=True, key="batch_ph_ion")
+            batch_ph_ion = bo4.checkbox(tr(f"pH {rec.ph:.1f} 이온화", f"pH {rec.ph:.1f} Ionize", lang), value=True, key="batch_ph_ion")
 
             bb_col, bp_col = st.columns([1.2, 2.8], vertical_alignment="center")
             run_batch_clicked = bb_col.button(
-                "🚀 배치 도킹 실행",
+                tr("🚀 배치 도킹 실행", "🚀 Run Batch Docking", lang),
                 type="primary",
                 use_container_width=True,
                 disabled=(len(candidates) == 0),
@@ -2226,7 +2608,10 @@ def main() -> None:
             batch_prog_slot = bp_col.empty()
 
             if run_batch_clicked and candidates:
-                batch_bar = batch_prog_slot.progress(0.0, text=f"배치 도킹 시작 ({len(candidates)}개 분자)...")
+                batch_bar = batch_prog_slot.progress(
+                    0.0,
+                    text=tr(f"배치 도킹 시작 ({len(candidates)}개 분자)...", f"Starting batch docking ({len(candidates)} ligands)...", lang),
+                )
 
                 def _on_batch_progress(frac: float, msg: str) -> None:
                     batch_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
@@ -2245,21 +2630,39 @@ def main() -> None:
                 )
                 st.session_state["batch_summary"] = summary
                 ok_cnt = sum(1 for it in summary.items if it.status == "ok")
-                st.success(f"배치 스크리닝 완료! ({ok_cnt}/{len(summary.items)}개 성공, {summary.total_elapsed_seconds:.1f}초 소요)")
+                st.success(
+                    tr(
+                        f"배치 스크리닝 완료! ({ok_cnt}/{len(summary.items)}개 성공, {summary.total_elapsed_seconds:.1f}초 소요)",
+                        f"Batch screening complete! ({ok_cnt}/{len(summary.items)} succeeded in {summary.total_elapsed_seconds:.1f} s)",
+                        lang,
+                    )
+                )
             else:
                 prev_batch: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
                 if prev_batch is not None:
                     batch_prog_slot.progress(
-                        1.0, text=f"최근 배치 도킹 완료 ({len(prev_batch.items)}개, {prev_batch.total_elapsed_seconds:.1f}s)"
+                        1.0,
+                        text=tr(
+                            f"최근 배치 도킹 완료 ({len(prev_batch.items)}개, {prev_batch.total_elapsed_seconds:.1f}s)",
+                            f"Last batch run complete ({len(prev_batch.items)} ligands, {prev_batch.total_elapsed_seconds:.1f}s)",
+                            lang,
+                        ),
                     )
                 else:
-                    batch_prog_slot.caption("후보 분자를 입력한 뒤 실행 버튼을 누르면 분자별 실시간 진행률이 표시됩니다.")
+                    batch_prog_slot.caption(
+                        tr(
+                            "후보 분자를 입력한 뒤 실행 버튼을 누르면 분자별 실시간 진행률이 표시됩니다.",
+                            "Enter candidate ligands and click Run to view per-ligand progress here.",
+                            lang,
+                        )
+                    )
 
             summary: Optional[BatchDockingSummary] = st.session_state["batch_summary"]
             if summary is not None and summary.items:
                 st.divider()
-                st.subheader("📊 배치 스크리닝 랭킹 & 분자 물성 비교")
+                st.subheader(tr("📊 배치 스크리닝 랭킹 & 분자 물성 비교", "📊 Batch Screening Ranking & Physicochemical Properties", lang))
 
+                col_2d = tr("2D 구조", "2D Structure", lang)
                 table_rows = []
                 csv_rows = []
                 for idx, it in enumerate(summary.items, start=1):
@@ -2271,19 +2674,23 @@ def main() -> None:
                     )
                     row_common = {
                         "Rank": idx if it.status == "ok" else None,
-                        "이름": it.name,
+                        tr("이름", "Name", lang): it.name,
                         "ΔG (kcal/mol)": it.top1_affinity_kcal_mol,
                         "LE (-ΔG/HA)": it.ligand_efficiency,
-                        "전하": p.net_charge if p else None,
+                        tr("전하", "Charge", lang): p.net_charge if p else None,
                         "MW": p.mw if p else None,
                         "cLogP": p.clogp if p else None,
                         "TPSA (Å²)": p.tpsa if p else None,
                         "HBD/HBA": f"{p.hbd}/{p.hba}" if p else "",
                         "RotB": p.rotatable_bonds if p else None,
-                        "Lipinski": ("✅ Pass" if p.lipinski_pass else f"⚠️ 위반 {p.lipinski_violations}") if p else "",
-                        "상태": "OK" if it.status == "ok" else f"Error: {it.error_message}",
+                        "Lipinski": (
+                            "✅ Pass" if p.lipinski_pass else tr(f"⚠️ 위반 {p.lipinski_violations}", f"⚠️ {p.lipinski_violations} viol.", lang)
+                        )
+                        if p
+                        else "",
+                        tr("상태", "Status", lang): "OK" if it.status == "ok" else f"Error: {it.error_message}",
                     }
-                    table_rows.append({"2D 구조": img_uri, **row_common})
+                    table_rows.append({col_2d: img_uri, **row_common})
                     csv_rows.append(
                         {
                             **row_common,
@@ -2298,7 +2705,7 @@ def main() -> None:
                     hide_index=True,
                     row_height=76,
                     column_config={
-                        "2D 구조": st.column_config.ImageColumn("2D 구조", width="small"),
+                        col_2d: st.column_config.ImageColumn(col_2d, width="small"),
                         "ΔG (kcal/mol)": st.column_config.NumberColumn(format="%.3f"),
                         "LE (-ΔG/HA)": st.column_config.NumberColumn(format="%.3f"),
                     },
@@ -2307,7 +2714,7 @@ def main() -> None:
                 bdl1, bdl2 = st.columns(2)
                 csv_bytes = pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8-sig")
                 bdl1.download_button(
-                    "📥 랭킹·물성 결과 다운로드 (.csv)",
+                    tr("📥 랭킹·물성 결과 다운로드 (.csv)", "📥 Download Ranking & Properties (.csv)", lang),
                     data=csv_bytes,
                     file_name=f"{rec.pdb_id.lower()}_batch_screening.csv",
                     mime="text/csv",
@@ -2315,7 +2722,7 @@ def main() -> None:
                 )
                 if summary.combined_sdf_path and Path(summary.combined_sdf_path).exists():
                     bdl2.download_button(
-                        "📥 전체 Top-1 포즈 통합 다운로드 (.sdf)",
+                        tr("📥 전체 Top-1 포즈 통합 다운로드 (.sdf)", "📥 Download All Top-1 Poses (.sdf)", lang),
                         data=Path(summary.combined_sdf_path).read_bytes(),
                         file_name=f"{rec.pdb_id.lower()}_batch_top_poses.sdf",
                         mime="chemical/x-mdl-sdfile",
@@ -2325,10 +2732,10 @@ def main() -> None:
                 ok_items = [it for it in summary.items if it.status == "ok" and it.docking_result]
                 if ok_items:
                     st.divider()
-                    st.subheader("🔬 선택 후보 3D 포즈 분석")
+                    st.subheader(tr("🔬 선택 후보 3D 포즈 분석", "🔬 Selected Hit 3D Pose Analysis", lang))
                     bv1, bv2 = st.columns([2.2, 1.5])
                     chosen_hit_idx = bv1.selectbox(
-                        "3D로 확인할 후보 분자 선택",
+                        tr("3D로 확인할 후보 분자 선택", "Select Hit to Inspect in 3D", lang),
                         options=list(range(len(ok_items))),
                         format_func=lambda i: (
                             f"#{i + 1} {ok_items[i].name} (ΔG = {ok_items[i].top1_affinity_kcal_mol:.2f} kcal/mol, "
@@ -2336,7 +2743,12 @@ def main() -> None:
                         ),
                     )
                     hit_cutoff = bv2.slider(
-                        "상호작용 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2, key="batch_cutoff"
+                        tr("상호작용 탐색 반경 (Å)", "Interaction Cutoff (Å)", lang),
+                        min_value=3.0,
+                        max_value=5.0,
+                        value=4.0,
+                        step=0.2,
+                        key="batch_cutoff",
                     )
                     chosen_hit = ok_items[chosen_hit_idx]
                     assert chosen_hit.docking_result is not None
@@ -2368,13 +2780,18 @@ def main() -> None:
                         view_storage_key=f"batch_{rec.pdb_id}_{chosen_hit.name}",
                         enable_click_toggle=True,
                         height=520,
+                        lang=lang,
                     )
 
                     hit_md_zip = build_md_export_bundle(
                         rec.receptor_pdb_path, chosen_hit.docking_result.docked_sdf_path, pose_rank=1
                     )
                     st.download_button(
-                        f"📦 `{chosen_hit.name}` Pose #1 → OpenMM MD 확장 번들 다운로드 (.zip)",
+                        tr(
+                            f"📦 `{chosen_hit.name}` Pose #1 → OpenMM MD 확장 번들 다운로드 (.zip)",
+                            f"📦 `{chosen_hit.name}` Pose #1 → OpenMM MD Export Bundle (.zip)",
+                            lang,
+                        ),
                         data=hit_md_zip,
                         file_name=f"{rec.pdb_id.lower()}_{chosen_hit.name}_openmm_md.zip",
                         mime="application/zip",
@@ -2385,10 +2802,15 @@ def main() -> None:
     # TAB 5: Unified-Unit PPI Analysis (Apo/Holo Symmetric, Any Combination)
     # ------------------------------------------------------------------
     elif active_page == "tab5":
-        st.subheader("🤝 PPI 분석")
+        st.subheader(tr("🤝 PPI 분석", "🤝 PPI Analysis", lang))
         st.caption(
-            "**리간드 docking된 구조 한 단백질로 사용 가능** — 단백질 A·B 각각 리간드가 없어도(Apo) 있더라도(Holo) "
-            "하나의 덩어리로 인식해 4가지 조합(Apo–Apo, Holo A–Apo B, Apo A–Holo B, Holo A–Holo B) 모두 동일하게 PPI 분석을 수행합니다."
+            tr(
+                "**리간드 docking된 구조 한 단백질로 사용 가능** — 단백질 A·B 각각 리간드가 없어도(Apo) 있더라도(Holo) "
+                "하나의 덩어리로 인식해 4가지 조합(Apo–Apo, Holo A–Apo B, Apo A–Holo B, Holo A–Holo B) 모두 동일하게 PPI 분석을 수행합니다.",
+                "**Ligand-docked complexes can be used as a single protein unit** — Units A and B can each be Apo or Holo, "
+                "supporting all 4 combinations symmetrically (Apo–Apo, Holo A–Apo B, Apo A–Holo B, Holo A–Holo B).",
+                lang,
+            )
         )
 
         cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
@@ -2411,7 +2833,11 @@ def main() -> None:
                 if cur_single_res is not None and cur_single_res.poses:
                     pose_opts = [p.rank for p in cur_single_res.poses]
                     sel_imp_rank = st.selectbox(
-                        f"가져올 도킹 포즈 (3번 탭 → 덩어리 {side_u})",
+                        tr(
+                            f"가져올 도킹 포즈 (3번 탭 → 덩어리 {side_u})",
+                            f"Docked Pose to Import (Tab 3 → Unit {side_u})",
+                            lang,
+                        ),
                         options=pose_opts,
                         index=0,
                         format_func=lambda r: f"Pose #{r}",
@@ -2419,7 +2845,7 @@ def main() -> None:
                     )
                     ic1, ic2 = st.columns(2)
                     if ic1.button(
-                        f"📥 단백질+리간드 → 덩어리 {side_u} (Holo)",
+                        tr(f"📥 단백질+리간드 → 덩어리 {side_u} (Holo)", f"📥 Protein+Ligand → Unit {side_u} (Holo)", lang),
                         use_container_width=True,
                         key=f"ppi_import_holo_{side}",
                     ):
@@ -2440,7 +2866,7 @@ def main() -> None:
                         st.session_state["ppi_result"] = None
                         st.rerun()
                     if ic2.button(
-                        f"📥 단백질만 → 덩어리 {side_u} (Apo)",
+                        tr(f"📥 단백질만 → 덩어리 {side_u} (Apo)", f"📥 Protein Only → Unit {side_u} (Apo)", lang),
                         use_container_width=True,
                         key=f"ppi_import_apo_{side}",
                     ):
@@ -2456,7 +2882,7 @@ def main() -> None:
                         st.rerun()
                 else:
                     if st.button(
-                        f"📥 현재 전처리 단백질 → 덩어리 {side_u} (Apo)",
+                        tr(f"📥 현재 전처리 단백질 → 덩어리 {side_u} (Apo)", f"📥 Prepared Protein → Unit {side_u} (Apo)", lang),
                         use_container_width=True,
                         key=f"ppi_import_apo_only_{side}",
                     ):
@@ -2472,7 +2898,7 @@ def main() -> None:
                         st.rerun()
 
             up_p = st.file_uploader(
-                f"단백질 {side_u} (.pdb / .cif, 필수)",
+                tr(f"단백질 {side_u} (.pdb / .cif, 필수)", f"Protein {side_u} (.pdb / .cif, required)", lang),
                 type=["pdb", "cif", "mmcif"],
                 key=f"ppi_up_{side}",
             )
@@ -2486,7 +2912,7 @@ def main() -> None:
                 st.session_state["ppi_result"] = None
 
             up_l = st.file_uploader(
-                f"결합 리간드 {side_u} (.sdf / .mol, 선택)",
+                tr(f"결합 리간드 {side_u} (.sdf / .mol, 선택)", f"Bound Ligand {side_u} (.sdf / .mol, optional)", lang),
                 type=["sdf", "mol"],
                 key=f"ppi_up_l{side}",
             )
@@ -2502,14 +2928,28 @@ def main() -> None:
             # Status + symmetric clear buttons
             if st.session_state[k_pdb]:
                 if st.session_state[k_lsdf]:
-                    st.success(f"✅ 덩어리 {side_u} (Holo): `{st.session_state[k_lbl]}` + `{st.session_state[k_llbl]}`")
+                    st.success(
+                        tr(
+                            f"✅ 덩어리 {side_u} (Holo): `{st.session_state[k_lbl]}` + `{st.session_state[k_llbl]}`",
+                            f"✅ Unit {side_u} (Holo): `{st.session_state[k_lbl]}` + `{st.session_state[k_llbl]}`",
+                            lang,
+                        )
+                    )
                     bc1, bc2 = st.columns(2)
-                    if bc1.button(f"🗑️ 리간드 {side_u} 제거 (Apo)", key=f"ppi_clear_l{side}", use_container_width=True):
+                    if bc1.button(
+                        tr(f"🗑️ 리간드 {side_u} 제거 (Apo)", f"🗑️ Remove Ligand {side_u} (Apo)", lang),
+                        key=f"ppi_clear_l{side}",
+                        use_container_width=True,
+                    ):
                         st.session_state[k_lsdf] = None
                         st.session_state[k_llbl] = None
                         st.session_state["ppi_result"] = None
                         st.rerun()
-                    if bc2.button(f"🗑️ 덩어리 {side_u} 초기화", key=f"ppi_clear_all_{side}", use_container_width=True):
+                    if bc2.button(
+                        tr(f"🗑️ 덩어리 {side_u} 초기화", f"🗑️ Clear Unit {side_u}", lang),
+                        key=f"ppi_clear_all_{side}",
+                        use_container_width=True,
+                    ):
                         st.session_state[k_pdb] = None
                         st.session_state[k_lbl] = None
                         st.session_state[k_lsdf] = None
@@ -2517,20 +2957,36 @@ def main() -> None:
                         st.session_state["ppi_result"] = None
                         st.rerun()
                 else:
-                    st.success(f"✅ 덩어리 {side_u} (Apo): `{st.session_state[k_lbl]}`")
-                    if st.button(f"🗑️ 덩어리 {side_u} 초기화", key=f"ppi_clear_all_{side}", use_container_width=True):
+                    st.success(
+                        tr(
+                            f"✅ 덩어리 {side_u} (Apo): `{st.session_state[k_lbl]}`",
+                            f"✅ Unit {side_u} (Apo): `{st.session_state[k_lbl]}`",
+                            lang,
+                        )
+                    )
+                    if st.button(
+                        tr(f"🗑️ 덩어리 {side_u} 초기화", f"🗑️ Clear Unit {side_u}", lang),
+                        key=f"ppi_clear_all_{side}",
+                        use_container_width=True,
+                    ):
                         st.session_state[k_pdb] = None
                         st.session_state[k_lbl] = None
                         st.session_state["ppi_result"] = None
                         st.rerun()
             else:
-                st.info(f"단백질 {side_u}를 업로드하거나 2·3번 탭 결과 / 왼쪽 **Example**에서 불러오세요.")
+                st.info(
+                    tr(
+                        f"단백질 {side_u}를 업로드하거나 2·3번 탭 결과 / 왼쪽 **Example**에서 불러오세요.",
+                        f"Upload Protein {side_u}, import from Tabs 2–3, or load from sidebar **Example**.",
+                        lang,
+                    )
+                )
 
         pa_col, pb_col = st.columns(2)
         with pa_col:
-            _render_ppi_unit_card("a", "#### 🔵 덩어리 A (고정)")
+            _render_ppi_unit_card("a", tr("#### 🔵 덩어리 A (고정)", "#### 🔵 Unit A (Fixed)", lang))
         with pb_col:
-            _render_ppi_unit_card("b", "#### 🟣 덩어리 B (탐색 대상)")
+            _render_ppi_unit_card("b", tr("#### 🟣 덩어리 B (탐색 대상)", "#### 🟣 Unit B (Mobile)", lang))
 
         st.divider()
         ready_ppi = bool(
@@ -2542,21 +2998,30 @@ def main() -> None:
             has_lb = bool(st.session_state["ppi_b_lig_sdf"] and Path(st.session_state["ppi_b_lig_sdf"]).exists())
             tag_a = f"Holo A (`{st.session_state['ppi_a_label']}` + `{st.session_state['ppi_a_lig_label']}`)" if has_la else f"Apo A (`{st.session_state['ppi_a_label']}`)"
             tag_b = f"Holo B (`{st.session_state['ppi_b_label']}` + `{st.session_state['ppi_b_lig_label']}`)" if has_lb else f"Apo B (`{st.session_state['ppi_b_label']}`)"
-            st.info(f"현재 PPI 분석 조합: **{tag_a}  ↔  {tag_b}** (각 덩어리를 하나의 강체 단위로 계산)")
+            st.info(
+                tr(
+                    f"현재 PPI 분석 조합: **{tag_a}  ↔  {tag_b}** (각 덩어리를 하나의 강체 단위로 계산)",
+                    f"Active PPI Mode: **{tag_a}  ↔  {tag_b}** (each unit docked as a rigid body)",
+                    lang,
+                )
+            )
 
         pp1, pp2, pp3 = st.columns([1.8, 1.4, 1.0])
-        ppi_samples = pp1.slider("전역 PPI 샘플 수", min_value=1000, max_value=15000, value=4000, step=1000, key="ppi_samples")
-        ppi_poses_n = pp2.slider("출력 클러스터 수", min_value=3, max_value=15, value=8, key="ppi_poses_n")
+        ppi_samples = pp1.slider(tr("전역 PPI 샘플 수", "Global PPI Samples", lang), min_value=1000, max_value=15000, value=4000, step=1000, key="ppi_samples")
+        ppi_poses_n = pp2.slider(tr("출력 클러스터 수", "Output Clusters", lang), min_value=3, max_value=15, value=8, key="ppi_poses_n")
         ppi_seed = pp3.number_input("Seed", min_value=1, max_value=99999, value=42, key="ppi_seed")
 
         ppi_btn_c, ppi_prog_c = st.columns([1.3, 2.7], vertical_alignment="center")
         run_ppi_clicked = ppi_btn_c.button(
-            "🚀 PPI 분석 실행", type="primary", use_container_width=True, disabled=not ready_ppi
+            tr("🚀 PPI 분석 실행", "🚀 Run PPI Analysis", lang),
+            type="primary",
+            use_container_width=True,
+            disabled=not ready_ppi,
         )
         ppi_prog_slot = ppi_prog_c.empty()
 
         if run_ppi_clicked and ready_ppi:
-            ppi_bar = ppi_prog_slot.progress(0.0, text="PPI 분석 초기화 중...")
+            ppi_bar = ppi_prog_slot.progress(0.0, text=tr("PPI 분석 초기화 중...", "Initializing PPI analysis...", lang))
 
             def _on_ppi_prog(frac: float, msg: str) -> None:
                 ppi_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
@@ -2578,16 +3043,35 @@ def main() -> None:
                     progress_callback=_on_ppi_prog,
                 )
                 st.session_state["ppi_result"] = ppi_res
-                st.success(f"PPI 분석 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)")
+                st.success(
+                    tr(
+                        f"PPI 분석 완료! ({len(ppi_res.poses)}개 클러스터, {ppi_res.elapsed_seconds:.1f}초 소요)",
+                        f"PPI analysis complete! ({len(ppi_res.poses)} clusters in {ppi_res.elapsed_seconds:.1f} s)",
+                        lang,
+                    )
+                )
             except Exception as exc:
                 ppi_prog_slot.empty()
-                st.error(f"PPI 분석 중 오류 발생: {exc}")
+                st.error(tr(f"PPI 분석 중 오류 발생: {exc}", f"PPI analysis error: {exc}", lang))
         else:
             prev_ppi: Optional[PPIDockingResult] = st.session_state["ppi_result"]
             if prev_ppi is not None:
-                ppi_prog_slot.progress(1.0, text=f"최근 PPI 분석 완료 ({len(prev_ppi.poses)}개, {prev_ppi.elapsed_seconds:.1f}s)")
+                ppi_prog_slot.progress(
+                    1.0,
+                    text=tr(
+                        f"최근 PPI 분석 완료 ({len(prev_ppi.poses)}개, {prev_ppi.elapsed_seconds:.1f}s)",
+                        f"Last PPI run complete ({len(prev_ppi.poses)} clusters, {prev_ppi.elapsed_seconds:.1f}s)",
+                        lang,
+                    ),
+                )
             else:
-                ppi_prog_slot.caption("덩어리 A·B를 준비한 뒤 실행 버튼을 누르세요 (리간드 유무 무관).")
+                ppi_prog_slot.caption(
+                    tr(
+                        "덩어리 A·B를 준비한 뒤 실행 버튼을 누르세요 (리간드 유무 무관).",
+                        "Prepare Units A & B (with or without ligands) and click Run.",
+                        lang,
+                    )
+                )
 
         ppi_res: Optional[PPIDockingResult] = st.session_state["ppi_result"]
         if ppi_res is not None and ppi_res.poses:
@@ -2595,9 +3079,9 @@ def main() -> None:
             top_p = ppi_res.poses[0]
             pm1, pm2, pm3, pm4 = st.columns(4)
             pm1.metric("Top-1 PPI Score", f"{top_p.metrics.ppi_score:.2f}")
-            pm2.metric("염다리 / 수소결합", f"{top_p.metrics.salt_bridge_count} / {top_p.metrics.hbond_count}")
-            pm3.metric("근사 BSA", f"{top_p.metrics.approx_bsa_a2:.0f} Å²")
-            pm4.metric("클러스터 크기", f"{top_p.cluster_size}")
+            pm2.metric(tr("염다리 / 수소결합", "Salt Bridges / H-bonds", lang), f"{top_p.metrics.salt_bridge_count} / {top_p.metrics.hbond_count}")
+            pm3.metric(tr("근사 BSA", "Approx. BSA", lang), f"{top_p.metrics.approx_bsa_a2:.0f} Å²")
+            pm4.metric(tr("클러스터 크기", "Cluster Size", lang), f"{top_p.cluster_size}")
 
             st.dataframe(
                 pd.DataFrame(
@@ -2605,12 +3089,12 @@ def main() -> None:
                         {
                             "Rank": p.rank,
                             "PPI Score": p.metrics.ppi_score,
-                            "염다리": p.metrics.salt_bridge_count,
-                            "수소결합": p.metrics.hbond_count,
-                            "소수성": p.metrics.hydrophobic_contact_count,
-                            "충돌": p.metrics.clash_count,
-                            "근사 BSA (Å²)": p.metrics.approx_bsa_a2,
-                            "클러스터 수": p.cluster_size,
+                            tr("염다리", "Salt Bridges", lang): p.metrics.salt_bridge_count,
+                            tr("수소결합", "H-bonds", lang): p.metrics.hbond_count,
+                            tr("소수성", "Hydrophobic", lang): p.metrics.hydrophobic_contact_count,
+                            tr("충돌", "Clashes", lang): p.metrics.clash_count,
+                            tr("근사 BSA (Å²)", "Approx. BSA (Å²)", lang): p.metrics.approx_bsa_a2,
+                            tr("클러스터 수", "Cluster Size", lang): p.cluster_size,
                         }
                         for p in ppi_res.poses
                     ]
@@ -2620,13 +3104,14 @@ def main() -> None:
             )
 
             st.divider()
-            st.subheader("🔬 3D PPI 인터페이스 분석")
+            st.subheader(tr("🔬 3D PPI 인터페이스 분석", "🔬 3D PPI Interface Analysis", lang))
             sel_p_idx = st.selectbox(
-                "3D로 확인할 PPI 클러스터 선택",
+                tr("3D로 확인할 PPI 클러스터 선택", "Select PPI Cluster for 3D Inspection", lang),
                 options=list(range(len(ppi_res.poses))),
                 format_func=lambda i: (
                     f"Rank #{ppi_res.poses[i].rank} — PPI {ppi_res.poses[i].metrics.ppi_score:.2f} "
-                    f"(염다리 {ppi_res.poses[i].metrics.salt_bridge_count}, 수소결합 {ppi_res.poses[i].metrics.hbond_count}, "
+                    f"({tr('염다리', 'Salt', lang)} {ppi_res.poses[i].metrics.salt_bridge_count}, "
+                    f"{tr('수소결합', 'H-bond', lang)} {ppi_res.poses[i].metrics.hbond_count}, "
                     f"BSA {ppi_res.poses[i].metrics.approx_bsa_a2:.0f} Å²)"
                 ),
                 key="sel_ppi_rank",
@@ -2650,8 +3135,13 @@ def main() -> None:
                 )
 
                 st.caption(
-                    "파란색(Chain A): 단백질 A | 보라색(Chain B): 단백질 B | 주황색: 인터페이스 작용기 | "
-                    "분홍 점선: 염다리 | 노란 점선: PPI 수소결합 | 하늘/보라 점선: 리간드–단백질 상호작용"
+                    tr(
+                        "파란색(Chain A): 단백질 A | 보라색(Chain B): 단백질 B | 주황색: 인터페이스 작용기 | "
+                        "분홍 점선: 염다리 | 노란 점선: PPI 수소결합 | 하늘/보라 점선: 리간드–단백질 상호작용",
+                        "Blue (Chain A): Protein A | Violet (Chain B): Protein B | Orange: Interface residues | "
+                        "Pink dashed: Salt bridge | Yellow dashed: PPI H-bond | Cyan/Violet dashed: Ligand–Protein contacts",
+                        lang,
+                    )
                 )
                 render_ternary_3dmol_viewer(
                     complex_pdb_text=Path(sel_p.complex_pdb_path).read_text(encoding="utf-8"),
@@ -2660,17 +3150,18 @@ def main() -> None:
                     ppi_contacts=sel_p.metrics.contacts,
                     warhead_a_contacts=lig_a_contacts,
                     warhead_b_contacts=lig_b_contacts,
-                    label_a_part="리간드 A–단백질",
-                    label_b_part="리간드 B–단백질",
+                    label_a_part=tr("리간드 A–단백질", "Ligand A–Protein", lang),
+                    label_b_part=tr("리간드 B–단백질", "Ligand B–Protein", lang),
                     view_storage_key=f"ppi_free_rank{sel_p.rank}_{len(ppi_res.poses)}",
                     height=540,
+                    lang=lang,
                 )
 
                 it1, it2, it3 = st.tabs(
                     [
-                        f"① 단백질 간 PPI ({len(sel_p.metrics.contacts)})",
-                        f"② 리간드 A ↔ 단백질 ({len(lig_a_contacts)})",
-                        f"③ 리간드 B ↔ 단백질 ({len(lig_b_contacts)})",
+                        tr(f"① 단백질 간 PPI ({len(sel_p.metrics.contacts)})", f"① Protein–Protein PPI ({len(sel_p.metrics.contacts)})", lang),
+                        tr(f"② 리간드 A ↔ 단백질 ({len(lig_a_contacts)})", f"② Ligand A ↔ Protein ({len(lig_a_contacts)})", lang),
+                        tr(f"③ 리간드 B ↔ 단백질 ({len(lig_b_contacts)})", f"③ Ligand B ↔ Protein ({len(lig_b_contacts)})", lang),
                     ]
                 )
                 with it1:
@@ -2679,8 +3170,8 @@ def main() -> None:
                             pd.DataFrame(
                                 [
                                     {
-                                        "단백질 A": f"A:{c.resname_a}{c.resseq_a} ({c.atom_a})",
-                                        "단백질 B": f"B:{c.resname_b}{c.resseq_b} ({c.atom_b})",
+                                        tr("단백질 A", "Protein A", lang): f"A:{c.resname_a}{c.resseq_a} ({c.atom_a})",
+                                        tr("단백질 B", "Protein B", lang): f"B:{c.resname_b}{c.resseq_b} ({c.atom_b})",
                                         "Distance (Å)": c.distance_a,
                                         "Interaction": c.interaction_type,
                                     }
@@ -2691,14 +3182,16 @@ def main() -> None:
                             hide_index=True,
                         )
                     else:
-                        st.info("탐지된 단백질 간 접촉이 없습니다.")
+                        st.info(tr("탐지된 단백질 간 접촉이 없습니다.", "No protein–protein contacts detected.", lang))
                 with it2:
                     if lig_a_contacts:
                         st.dataframe(
                             pd.DataFrame(
                                 [
                                     {
-                                        "대상 단백질": f"Chain {c.protein_chain} ({'단백질 A' if c.protein_chain == 'A' else '단백질 B · 교차접촉'})",
+                                        tr("대상 단백질", "Target Protein", lang): (
+                                            f"Chain {c.protein_chain} ({tr('단백질 A', 'Protein A', lang) if c.protein_chain == 'A' else tr('단백질 B · 교차접촉', 'Protein B · Cross', lang)})"
+                                        ),
                                         "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
                                         "Protein Atom": c.protein_atom,
                                         "Ligand Atom": c.ligand_atom,
@@ -2712,14 +3205,16 @@ def main() -> None:
                             hide_index=True,
                         )
                     else:
-                        st.info("리간드 A가 없거나 4.0 Å 이내 접촉이 없습니다.")
+                        st.info(tr("리간드 A가 없거나 4.0 Å 이내 접촉이 없습니다.", "No Ligand A loaded or no contacts within 4.0 Å.", lang))
                 with it3:
                     if lig_b_contacts:
                         st.dataframe(
                             pd.DataFrame(
                                 [
                                     {
-                                        "대상 단백질": f"Chain {c.protein_chain} ({'단백질 A · 교차접촉' if c.protein_chain == 'A' else '단백질 B'})",
+                                        tr("대상 단백질", "Target Protein", lang): (
+                                            f"Chain {c.protein_chain} ({tr('단백질 A · 교차접촉', 'Protein A · Cross', lang) if c.protein_chain == 'A' else tr('단백질 B', 'Protein B', lang)})"
+                                        ),
                                         "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
                                         "Protein Atom": c.protein_atom,
                                         "Ligand Atom": c.ligand_atom,
@@ -2733,10 +3228,10 @@ def main() -> None:
                             hide_index=True,
                         )
                     else:
-                        st.info("리간드 B가 없거나 4.0 Å 이내 접촉이 없습니다.")
+                        st.info(tr("리간드 B가 없거나 4.0 Å 이내 접촉이 없습니다.", "No Ligand B loaded or no contacts within 4.0 Å.", lang))
 
                 st.download_button(
-                    f"📥 Rank #{sel_p.rank} PPI 복합체 다운로드 (.pdb)",
+                    tr(f"📥 Rank #{sel_p.rank} PPI 복합체 다운로드 (.pdb)", f"📥 Download Rank #{sel_p.rank} PPI Complex (.pdb)", lang),
                     data=Path(sel_p.complex_pdb_path).read_bytes(),
                     file_name=f"ppi_rank{sel_p.rank}_complex.pdb",
                     mime="chemical/x-pdb",
@@ -2747,10 +3242,15 @@ def main() -> None:
     # TAB 6: PROTAC Ternary Complex Docking (Exit-Vector + Linker Bridging)
     # ------------------------------------------------------------------
     elif active_page == "tab6":
-        st.subheader("🧬 PROTAC 삼중복합체 도킹 (출구 제약 + 링커 연결)")
+        st.subheader(tr("🧬 PROTAC 삼중복합체 도킹 (출구 제약 + 링커 연결)", "🧬 PROTAC Ternary Complex Docking (Exit-Vector + Linker Bridging)", lang))
         st.caption(
-            "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 출구 거리 제약 PPI 도킹을 수행한 뒤, "
-            "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 **단백질 간 / Warhead A·B–단백질 / 링커–단백질** 상호작용을 세분화 분석합니다."
+            tr(
+                "① POI(+Warhead A)와 E3 Ligase(+Warhead B)를 각각 한 덩어리(Holo)로 묶어 출구 거리 제약 PPI 도킹을 수행한 뒤, "
+                "② 두 Warhead 사이를 링커로 연결(MMFF94s 3D 피팅)해 **단백질 간 / Warhead A·B–단백질 / 링커–단백질** 상호작용을 세분화 분석합니다.",
+                "① Runs exit-vector-constrained Holo–Holo PPI docking for POI(+Warhead A) and E3(+Warhead B), then "
+                "② bridges both warheads via a linker (MMFF94s 3D fitting) with 4-way granular interaction analysis (**PPI / Warhead A·B–Protein / Linker–Protein**).",
+                lang,
+            )
         )
 
         cur_single_res: Optional[DockingResult] = st.session_state["docking_result"]
@@ -2760,9 +3260,13 @@ def main() -> None:
         # Section 1: Holo Unit A & Holo Unit B Inputs
         ha_col, hb_col = st.columns(2)
         with ha_col:
-            st.markdown("#### 🔵 덩어리 A — POI + Warhead A")
+            st.markdown(tr("#### 🔵 덩어리 A — POI + Warhead A", "#### 🔵 Unit A — POI + Warhead A", lang))
             if cur_single_res is not None and cur_single_rec is not None:
-                if st.button("📥 3번 탭 단일 도킹 결과 → 덩어리 A로 가져오기", use_container_width=True, key="import_to_a"):
+                if st.button(
+                    tr("📥 3번 탭 단일 도킹 결과 → 덩어리 A로 가져오기", "📥 Import Tab 3 Docking Result → Unit A", lang),
+                    use_container_width=True,
+                    key="import_to_a",
+                ):
                     top_sdf_path = WORK_ROOT / "protac_inputs" / f"wha_{cur_single_rec.pdb_id}.sdf"
                     top_sdf_path.parent.mkdir(parents=True, exist_ok=True)
                     top_sdf_path.write_text(
@@ -2775,9 +3279,9 @@ def main() -> None:
                     st.session_state["protac_wha_sdf"] = str(top_sdf_path.resolve())
                     st.session_state["protac_ref_e3_pdb"] = None
                     st.session_state["protac_ref_sdf"] = None
-                    st.success("단일 도킹 결과를 덩어리 A(POI + Warhead A)에 반영했습니다.")
+                    st.success(tr("단일 도킹 결과를 덩어리 A(POI + Warhead A)에 반영했습니다.", "Imported docking result into Unit A (POI + Warhead A).", lang))
 
-            poi_up = st.file_uploader("POI 단백질 (.pdb / .cif)", type=["pdb", "cif", "mmcif"], key="up_poi_pdb")
+            poi_up = st.file_uploader(tr("POI 단백질 (.pdb / .cif)", "POI Protein (.pdb / .cif)", lang), type=["pdb", "cif", "mmcif"], key="up_poi_pdb")
             if poi_up is not None:
                 p_out = WORK_ROOT / "protac_inputs" / f"poi_{re.sub(r'[^A-Za-z0-9._-]+', '_', poi_up.name)}"
                 p_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2785,7 +3289,7 @@ def main() -> None:
                 st.session_state["protac_poi_label"] = poi_up.name
                 st.session_state["protac_poi_pdb"] = str(p_out.resolve())
 
-            wha_up = st.file_uploader("결합된 Warhead A (.sdf)", type=["sdf", "mol"], key="up_wha_sdf")
+            wha_up = st.file_uploader(tr("결합된 Warhead A (.sdf)", "Bound Warhead A (.sdf)", lang), type=["sdf", "mol"], key="up_wha_sdf")
             if wha_up is not None:
                 w_out = WORK_ROOT / "protac_inputs" / f"wha_{re.sub(r'[^A-Za-z0-9._-]+', '_', wha_up.name)}"
                 w_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2795,15 +3299,29 @@ def main() -> None:
 
             if st.session_state["protac_poi_pdb"] and st.session_state["protac_wha_sdf"]:
                 st.success(
-                    f"✅ 준비됨: `{st.session_state['protac_poi_label']}` + `{st.session_state['protac_wha_label']}`"
+                    tr(
+                        f"✅ 준비됨: `{st.session_state['protac_poi_label']}` + `{st.session_state['protac_wha_label']}`",
+                        f"✅ Ready: `{st.session_state['protac_poi_label']}` + `{st.session_state['protac_wha_label']}`",
+                        lang,
+                    )
                 )
             else:
-                st.info("왼쪽 사이드바 **Example → 5T35**를 누르거나 POI + Warhead A를 불러오세요.")
+                st.info(
+                    tr(
+                        "왼쪽 사이드바 **Example → 5T35**를 누르거나 POI + Warhead A를 불러오세요.",
+                        "Click **Example → 5T35** in the sidebar or upload POI + Warhead A.",
+                        lang,
+                    )
+                )
 
         with hb_col:
-            st.markdown("#### 🟣 덩어리 B — E3 Ligase + Warhead B")
+            st.markdown(tr("#### 🟣 덩어리 B — E3 Ligase + Warhead B", "#### 🟣 Unit B — E3 Ligase + Warhead B", lang))
             if cur_single_res is not None and cur_single_rec is not None:
-                if st.button("📥 3번 탭 단일 도킹 결과 → 덩어리 B로 가져오기", use_container_width=True, key="import_to_b"):
+                if st.button(
+                    tr("📥 3번 탭 단일 도킹 결과 → 덩어리 B로 가져오기", "📥 Import Tab 3 Docking Result → Unit B", lang),
+                    use_container_width=True,
+                    key="import_to_b",
+                ):
                     top_sdf_path = WORK_ROOT / "protac_inputs" / f"whb_{cur_single_rec.pdb_id}.sdf"
                     top_sdf_path.parent.mkdir(parents=True, exist_ok=True)
                     top_sdf_path.write_text(
@@ -2816,9 +3334,9 @@ def main() -> None:
                     st.session_state["protac_whb_sdf"] = str(top_sdf_path.resolve())
                     st.session_state["protac_ref_e3_pdb"] = None
                     st.session_state["protac_ref_sdf"] = None
-                    st.success("단일 도킹 결과를 덩어리 B(E3 + Warhead B)에 반영했습니다.")
+                    st.success(tr("단일 도킹 결과를 덩어리 B(E3 + Warhead B)에 반영했습니다.", "Imported docking result into Unit B (E3 + Warhead B).", lang))
 
-            e3_up = st.file_uploader("E3 Ligase 단백질 (.pdb / .cif)", type=["pdb", "cif", "mmcif"], key="up_e3_pdb")
+            e3_up = st.file_uploader(tr("E3 Ligase 단백질 (.pdb / .cif)", "E3 Ligase Protein (.pdb / .cif)", lang), type=["pdb", "cif", "mmcif"], key="up_e3_pdb")
             if e3_up is not None:
                 e_out = WORK_ROOT / "protac_inputs" / f"e3_{re.sub(r'[^A-Za-z0-9._-]+', '_', e3_up.name)}"
                 e_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2826,7 +3344,7 @@ def main() -> None:
                 st.session_state["protac_e3_label"] = e3_up.name
                 st.session_state["protac_e3_pdb"] = str(e_out.resolve())
 
-            whb_up = st.file_uploader("결합된 Warhead B (.sdf)", type=["sdf", "mol"], key="up_whb_sdf")
+            whb_up = st.file_uploader(tr("결합된 Warhead B (.sdf)", "Bound Warhead B (.sdf)", lang), type=["sdf", "mol"], key="up_whb_sdf")
             if whb_up is not None:
                 wb_out = WORK_ROOT / "protac_inputs" / f"whb_{re.sub(r'[^A-Za-z0-9._-]+', '_', whb_up.name)}"
                 wb_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2836,59 +3354,78 @@ def main() -> None:
 
             if st.session_state["protac_e3_pdb"] and st.session_state["protac_whb_sdf"]:
                 st.success(
-                    f"✅ 준비됨: `{st.session_state['protac_e3_label']}` + `{st.session_state['protac_whb_label']}`"
+                    tr(
+                        f"✅ 준비됨: `{st.session_state['protac_e3_label']}` + `{st.session_state['protac_whb_label']}`",
+                        f"✅ Ready: `{st.session_state['protac_e3_label']}` + `{st.session_state['protac_whb_label']}`",
+                        lang,
+                    )
                 )
             else:
-                st.info("왼쪽 사이드바 **Example → 5T35**를 누르거나 E3 + Warhead B를 불러오세요.")
+                st.info(
+                    tr(
+                        "왼쪽 사이드바 **Example → 5T35**를 누르거나 E3 + Warhead B를 불러오세요.",
+                        "Click **Example → 5T35** in the sidebar or upload E3 + Warhead B.",
+                        lang,
+                    )
+                )
 
         st.divider()
-        st.markdown("#### 🔗 링커 연결 설정 (PROTAC 구성)")
+        st.markdown(tr("#### 🔗 링커 연결 설정 (PROTAC 구성)", "#### 🔗 Linker Configuration (PROTAC Assembly)", lang))
+        protac_mode_labels = {
+            "full_smiles": tr("전체 PROTAC SMILES 직접 입력 (Warhead 자동 매핑)", "Full PROTAC SMILES Input (Auto Warhead Mapping)", lang),
+            "builtin_linker": tr("내장 링커 선택 (Warhead A + 링커 + Warhead B 자동 결합)", "Built-in Linker Library (Auto-Bridge Warhead A + B)", lang),
+        }
         protac_mode = st.radio(
-            "PROTAC 정의 방식",
-            options=["전체 PROTAC SMILES 직접 입력 (Warhead 자동 매핑)", "내장 링커 선택 (Warhead A + 링커 + Warhead B 자동 결합)"],
+            tr("PROTAC 정의 방식", "PROTAC Definition Mode", lang),
+            options=["full_smiles", "builtin_linker"],
+            format_func=lambda k: protac_mode_labels[k],
             horizontal=True,
-            key="protac_def_mode",
+            key="protac_def_mode_key",
         )
 
         chosen_protac_smiles: Optional[str] = None
         chosen_linker_smiles: Optional[str] = None
         default_span = (5.0, 14.0)
 
-        if protac_mode.startswith("전체"):
+        if protac_mode == "full_smiles":
             smi_in = st.text_input(
-                "전체 PROTAC SMILES",
+                tr("전체 PROTAC SMILES", "Full PROTAC SMILES", lang),
                 value=st.session_state["protac_smiles_input"],
-                placeholder="Warhead A – Linker – Warhead B가 모두 연결된 전체 PROTAC SMILES 입력",
+                placeholder=tr(
+                    "Warhead A – Linker – Warhead B가 모두 연결된 전체 PROTAC SMILES 입력",
+                    "Enter complete PROTAC SMILES connecting Warhead A – Linker – Warhead B",
+                    lang,
+                ),
             )
             st.session_state["protac_smiles_input"] = smi_in
             chosen_protac_smiles = smi_in.strip() or None
         else:
             lk_c1, lk_c2 = st.columns([2, 2.5])
             preset_names = [f"{p.name} ({p.min_span_a:.0f}~{p.max_span_a:.0f} Å) — {p.description}" for p in BUILTIN_LINKERS] + [
-                "커스텀 링커 SMILES 직접 입력 ([*:1]...[*:2])"
+                tr("커스텀 링커 SMILES 직접 입력 ([*:1]...[*:2])", "Custom Linker SMILES ([*:1]...[*:2])", lang)
             ]
-            sel_lk_idx = lk_c1.selectbox("링커 선택", options=list(range(len(preset_names))), format_func=lambda i: preset_names[i], index=2)
+            sel_lk_idx = lk_c1.selectbox(tr("링커 선택", "Select Linker", lang), options=list(range(len(preset_names))), format_func=lambda i: preset_names[i], index=2)
             if sel_lk_idx < len(BUILTIN_LINKERS):
                 preset = BUILTIN_LINKERS[sel_lk_idx]
-                chosen_linker_smiles = lk_c2.text_input("선택된 링커 SMILES", value=preset.smiles, disabled=True)
+                chosen_linker_smiles = lk_c2.text_input(tr("선택된 링커 SMILES", "Selected Linker SMILES", lang), value=preset.smiles, disabled=True)
                 default_span = (preset.min_span_a, preset.max_span_a)
             else:
                 chosen_linker_smiles = lk_c2.text_input(
-                    "커스텀 링커 SMILES ([*:1], [*:2] 포함)",
+                    tr("커스텀 링커 SMILES ([*:1], [*:2] 포함)", "Custom Linker SMILES (with [*:1], [*:2])", lang),
                     value="[*:1]CCOCCOCCOCC(=O)[*:2]",
                 ).strip() or None
 
         pc1, pc2, pc3, pc4 = st.columns([1.8, 1.4, 1.2, 1.0])
         span_range = pc1.slider(
-            "출구 원자 거리 범위 (Å)",
+            tr("출구 원자 거리 범위 (Å)", "Exit-Vector Distance Span (Å)", lang),
             min_value=3.5,
             max_value=22.0,
             value=(float(default_span[0]), float(default_span[1])),
             step=0.5,
             key="protac_span",
         )
-        n_ppi_samples = pc2.slider("Holo-PPI 샘플 수", min_value=2000, max_value=16000, value=6000, step=1000, key="protac_samples")
-        n_ppi_clusters = pc3.slider("링커 피팅 클러스터", min_value=5, max_value=20, value=10, step=1, key="protac_clusters")
+        n_ppi_samples = pc2.slider(tr("Holo-PPI 샘플 수", "Holo-PPI Samples", lang), min_value=2000, max_value=16000, value=6000, step=1000, key="protac_samples")
+        n_ppi_clusters = pc3.slider(tr("링커 피팅 클러스터", "Linker-Fit Clusters", lang), min_value=5, max_value=20, value=10, step=1, key="protac_clusters")
         protac_seed = pc4.number_input("Seed", min_value=1, max_value=99999, value=42, key="protac_seed")
 
         ready_holo = all(
@@ -2898,7 +3435,7 @@ def main() -> None:
 
         pbtn_col, pprog_col = st.columns([1.3, 2.7], vertical_alignment="center")
         run_protac_clicked = pbtn_col.button(
-            "🚀 PROTAC 삼중복합체 도킹 실행",
+            tr("🚀 PROTAC 삼중복합체 도킹 실행", "🚀 Run PROTAC Ternary Docking", lang),
             type="primary",
             use_container_width=True,
             disabled=not ready_holo,
@@ -2906,7 +3443,7 @@ def main() -> None:
         protac_prog_slot = pprog_col.empty()
 
         if run_protac_clicked and ready_holo:
-            p_bar = protac_prog_slot.progress(0.0, text="PROTAC 삼중복합체 도킹 초기화 중...")
+            p_bar = protac_prog_slot.progress(0.0, text=tr("PROTAC 삼중복합체 도킹 초기화 중...", "Initializing PROTAC ternary docking...", lang))
 
             def _on_protac_prog(frac: float, msg: str) -> None:
                 p_bar.progress(min(1.0, max(0.0, float(frac))), text=msg)
@@ -2933,18 +3470,35 @@ def main() -> None:
                     progress_callback=_on_protac_prog,
                 )
                 st.session_state["protac_result"] = t_res
-                st.success(f"PROTAC 삼중복합체 도킹 완료! ({len(t_res.poses)}개 후보, {t_res.elapsed_seconds:.1f}초 소요)")
+                st.success(
+                    tr(
+                        f"PROTAC 삼중복합체 도킹 완료! ({len(t_res.poses)}개 후보, {t_res.elapsed_seconds:.1f}초 소요)",
+                        f"PROTAC ternary docking complete! ({len(t_res.poses)} poses in {t_res.elapsed_seconds:.1f} s)",
+                        lang,
+                    )
+                )
             except Exception as exc:
                 protac_prog_slot.empty()
-                st.error(f"PROTAC 도킹 중 오류 발생: {exc}")
+                st.error(tr(f"PROTAC 도킹 중 오류 발생: {exc}", f"PROTAC docking error: {exc}", lang))
         else:
             prev_t: Optional[TernaryDockingResult] = st.session_state["protac_result"]
             if prev_t is not None:
                 protac_prog_slot.progress(
-                    1.0, text=f"최근 삼중복합체 도킹 완료 ({len(prev_t.poses)}개 후보, {prev_t.elapsed_seconds:.1f}s)"
+                    1.0,
+                    text=tr(
+                        f"최근 삼중복합체 도킹 완료 ({len(prev_t.poses)}개 후보, {prev_t.elapsed_seconds:.1f}s)",
+                        f"Last ternary docking complete ({len(prev_t.poses)} poses, {prev_t.elapsed_seconds:.1f}s)",
+                        lang,
+                    ),
                 )
             else:
-                protac_prog_slot.caption("덩어리 A·B와 링커(또는 PROTAC SMILES)를 준비한 뒤 실행 버튼을 누르세요.")
+                protac_prog_slot.caption(
+                    tr(
+                        "덩어리 A·B와 링커(또는 PROTAC SMILES)를 준비한 뒤 실행 버튼을 누르세요.",
+                        "Prepare Units A & B and a linker (or full PROTAC SMILES), then click Run.",
+                        lang,
+                    )
+                )
 
         t_res: Optional[TernaryDockingResult] = st.session_state["protac_result"]
         if t_res is not None and t_res.poses:
@@ -2953,8 +3507,8 @@ def main() -> None:
             tm1, tm2, tm3, tm4 = st.columns(4)
             tm1.metric("Top-1 Ternary Score", f"{top_t.ternary_score:.2f}")
             tm2.metric("Top-1 PPI Score", f"{top_t.ppi_metrics.ppi_score:.2f}")
-            tm3.metric("링커 변형 에너지 (ΔE)", f"{top_t.linker_strain_kcal_mol:.1f} kcal/mol")
-            tm4.metric("링커 충돌 / 근사 BSA", f"{top_t.linker_clashes} / {top_t.ppi_metrics.approx_bsa_a2:.0f} Å²")
+            tm3.metric(tr("링커 변형 에너지 (ΔE)", "Linker Strain (ΔE)", lang), f"{top_t.linker_strain_kcal_mol:.1f} kcal/mol")
+            tm4.metric(tr("링커 충돌 / 근사 BSA", "Linker Clashes / BSA", lang), f"{top_t.linker_clashes} / {top_t.ppi_metrics.approx_bsa_a2:.0f} Å²")
 
             t_rows = []
             for p in t_res.poses:
@@ -2963,14 +3517,14 @@ def main() -> None:
                     "Rank": p.rank,
                     "Ternary Score": p.ternary_score,
                     "PPI Score": m.ppi_score,
-                    "염다리": m.salt_bridge_count,
-                    "수소결합": m.hbond_count,
-                    "소수성": m.hydrophobic_contact_count,
-                    "근사 BSA (Å²)": m.approx_bsa_a2,
-                    "링커 ΔE (kcal/mol)": p.linker_strain_kcal_mol,
-                    "링커 충돌": p.linker_clashes,
+                    tr("염다리", "Salt Bridges", lang): m.salt_bridge_count,
+                    tr("수소결합", "H-bonds", lang): m.hbond_count,
+                    tr("소수성", "Hydrophobic", lang): m.hydrophobic_contact_count,
+                    tr("근사 BSA (Å²)", "Approx. BSA (Å²)", lang): m.approx_bsa_a2,
+                    tr("링커 ΔE (kcal/mol)", "Linker ΔE (kcal/mol)", lang): p.linker_strain_kcal_mol,
+                    tr("링커 충돌", "Linker Clashes", lang): p.linker_clashes,
                     "WH-A/B RMSD (Å)": f"{p.warhead_a_rmsd_a:.2f} / {p.warhead_b_rmsd_a:.2f}",
-                    "출구 거리 (Å)": m.exit_distance_a,
+                    tr("출구 거리 (Å)", "Exit Dist (Å)", lang): m.exit_distance_a,
                 }
                 if p.l_rmsd_a is not None:
                     row["E3 L-RMSD (Å)"] = p.l_rmsd_a
@@ -2978,18 +3532,25 @@ def main() -> None:
             st.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
 
             st.divider()
-            st.subheader("🔬 3D 삼중복합체 포즈 & 세분화 상호작용 분석")
+            st.subheader(tr("🔬 3D 삼중복합체 포즈 & 세분화 상호작용 분석", "🔬 3D Ternary Pose & Granular Interaction Analysis", lang))
             sv1, sv2 = st.columns([2.5, 1.3])
             sel_t_idx = sv1.selectbox(
-                "3D로 확인할 삼중복합체 포즈 선택",
+                tr("3D로 확인할 삼중복합체 포즈 선택", "Select Ternary Pose for 3D Inspection", lang),
                 options=list(range(len(t_res.poses))),
                 format_func=lambda i: (
                     f"Rank #{t_res.poses[i].rank} — Ternary {t_res.poses[i].ternary_score:.2f} "
-                    f"(PPI {t_res.poses[i].ppi_metrics.ppi_score:.2f}, 염다리 {t_res.poses[i].ppi_metrics.salt_bridge_count}, "
-                    f"링커 ΔE {t_res.poses[i].linker_strain_kcal_mol:.1f} kcal/mol)"
+                    f"(PPI {t_res.poses[i].ppi_metrics.ppi_score:.2f}, {tr('염다리', 'Salt', lang)} {t_res.poses[i].ppi_metrics.salt_bridge_count}, "
+                    f"{tr('링커', 'Linker', lang)} ΔE {t_res.poses[i].linker_strain_kcal_mol:.1f} kcal/mol)"
                 ),
             )
-            t_cutoff = sv2.slider("리간드·링커 탐색 반경 (Å)", min_value=3.0, max_value=5.0, value=4.0, step=0.2, key="protac_cutoff")
+            t_cutoff = sv2.slider(
+                tr("리간드·링커 탐색 반경 (Å)", "Ligand / Linker Cutoff (Å)", lang),
+                min_value=3.0,
+                max_value=5.0,
+                value=4.0,
+                step=0.2,
+                key="protac_cutoff",
+            )
             sel_t = t_res.poses[sel_t_idx]
 
             if sel_t.complex_pdb_path and sel_t.protac_sdf_path:
@@ -3003,8 +3564,13 @@ def main() -> None:
                 )
 
                 st.caption(
-                    "파랑(Chain A): POI | 보라(Chain B): E3 | 하늘: PROTAC | 주황: 작용기 | "
-                    "분홍/노랑 점선: 단백질 간(PPI) | 하늘 점선: Warhead A–단백질 | 보라 점선: Warhead B–단백질 | 연두 점선: 링커–단백질"
+                    tr(
+                        "파랑(Chain A): POI | 보라(Chain B): E3 | 하늘: PROTAC | 주황: 작용기 | "
+                        "분홍/노랑 점선: 단백질 간(PPI) | 하늘 점선: Warhead A–단백질 | 보라 점선: Warhead B–단백질 | 연두 점선: 링커–단백질",
+                        "Blue (Chain A): POI | Violet (Chain B): E3 | Cyan: PROTAC | Orange: Residues | "
+                        "Pink/Yellow dashed: PPI | Cyan dashed: Warhead A–Protein | Violet dashed: Warhead B–Protein | Lime dashed: Linker–Protein",
+                        lang,
+                    )
                 )
                 render_ternary_3dmol_viewer(
                     complex_pdb_text=Path(sel_t.complex_pdb_path).read_text(encoding="utf-8"),
@@ -3013,19 +3579,20 @@ def main() -> None:
                     warhead_a_contacts=breakdown.warhead_a_contacts,
                     warhead_b_contacts=breakdown.warhead_b_contacts,
                     linker_contacts=breakdown.linker_contacts,
-                    label_a_part="Warhead A–단백질",
-                    label_b_part="Warhead B–단백질",
+                    label_a_part=tr("Warhead A–단백질", "Warhead A–Protein", lang),
+                    label_b_part=tr("Warhead B–단백질", "Warhead B–Protein", lang),
                     view_storage_key=f"ternary_rank{sel_t.rank}_{len(t_res.poses)}",
                     height=560,
+                    lang=lang,
                 )
 
                 # 4-way granular interaction tables
                 sub1, sub2, sub3, sub4 = st.tabs(
                     [
-                        f"① 단백질 간 PPI ({len(breakdown.ppi_contacts)})",
-                        f"② Warhead A ↔ 단백질 ({len(breakdown.warhead_a_contacts)})",
-                        f"③ Warhead B ↔ 단백질 ({len(breakdown.warhead_b_contacts)})",
-                        f"④ 링커 ↔ 단백질 ({len(breakdown.linker_contacts)})",
+                        tr(f"① 단백질 간 PPI ({len(breakdown.ppi_contacts)})", f"① Protein–Protein PPI ({len(breakdown.ppi_contacts)})", lang),
+                        tr(f"② Warhead A ↔ 단백질 ({len(breakdown.warhead_a_contacts)})", f"② Warhead A ↔ Protein ({len(breakdown.warhead_a_contacts)})", lang),
+                        tr(f"③ Warhead B ↔ 단백질 ({len(breakdown.warhead_b_contacts)})", f"③ Warhead B ↔ Protein ({len(breakdown.warhead_b_contacts)})", lang),
+                        tr(f"④ 링커 ↔ 단백질 ({len(breakdown.linker_contacts)})", f"④ Linker ↔ Protein ({len(breakdown.linker_contacts)})", lang),
                     ]
                 )
                 with sub1:
@@ -3046,19 +3613,19 @@ def main() -> None:
                             hide_index=True,
                         )
                     else:
-                        st.info("탐지된 단백질 간 접촉이 없습니다.")
+                        st.info(tr("탐지된 단백질 간 접촉이 없습니다.", "No protein–protein contacts detected.", lang))
 
                 def _render_part_table(part_contacts, primary_chain: str) -> None:
                     if not part_contacts:
-                        st.info(f"{t_cutoff:.1f} Å 이내 상호작용이 없습니다.")
+                        st.info(tr(f"{t_cutoff:.1f} Å 이내 상호작용이 없습니다.", f"No contacts found within {t_cutoff:.1f} Å.", lang))
                         return
                     st.dataframe(
                         pd.DataFrame(
                             [
                                 {
-                                    "대상 단백질": (
+                                    tr("대상 단백질", "Target Protein", lang): (
                                         f"Chain {c.protein_chain} ({'POI' if c.protein_chain == 'A' else 'E3'}"
-                                        + (" · 교차접촉" if (primary_chain and c.protein_chain != primary_chain) else "")
+                                        + (tr(" · 교차접촉", " · Cross", lang) if (primary_chain and c.protein_chain != primary_chain) else "")
                                         + ")"
                                     ),
                                     "Residue": f"{c.protein_chain}:{c.resname}{c.resseq}",
@@ -3083,7 +3650,7 @@ def main() -> None:
 
                 tdl1, tdl2, tdl3 = st.columns(3)
                 tdl1.download_button(
-                    f"📥 Rank #{sel_t.rank} 단백질 복합체 (.pdb)",
+                    tr(f"📥 Rank #{sel_t.rank} 단백질 복합체 (.pdb)", f"📥 Rank #{sel_t.rank} Protein Complex (.pdb)", lang),
                     data=Path(sel_t.complex_pdb_path).read_bytes(),
                     file_name=f"protac_ternary_rank{sel_t.rank}_complex.pdb",
                     mime="chemical/x-pdb",
@@ -3100,7 +3667,11 @@ def main() -> None:
                     sel_t.complex_pdb_path, sel_t.protac_sdf_path, pose_rank=1
                 )
                 tdl3.download_button(
-                    f"📦 Rank #{sel_t.rank} → OpenMM 삼중복합체 MD 번들 (.zip)",
+                    tr(
+                        f"📦 Rank #{sel_t.rank} → OpenMM 삼중복합체 MD 번들 (.zip)",
+                        f"📦 Rank #{sel_t.rank} → OpenMM Ternary MD Bundle (.zip)",
+                        lang,
+                    ),
                     data=t_md_zip,
                     file_name=f"protac_ternary_rank{sel_t.rank}_openmm_md.zip",
                     mime="application/zip",
@@ -3111,24 +3682,23 @@ def main() -> None:
     # TAB 7: MD & Roadmap
     # ------------------------------------------------------------------
     elif active_page == "tab7":
-        st.subheader("OpenMM MD · Colab GPU & Co-folding(Boltz-2 / Chai-1 / AF3) 연동")
-        st.markdown(
-            """
-- **1) 원클릭 OpenMM MD 번들 (3·4·6번 탭 `.zip` 내보내기)**:
-  - 모든 MD 번들(`.zip`)에는 **`receptor_prepared.pdb` + `ligand_pose.sdf` + `run_openmm_md.py` + `DockStudio_OpenMM_MD_Colab.ipynb`** 4개 파일이 자동 포함됩니다.
-  - **Google Colab GPU (T4/L4/A100)**에 `DockStudio_OpenMM_MD_Colab.ipynb`를 업로드하고 셀을 순서대로 실행하면 AMBER ff14SB + OpenFF Sage + TIP3P NPT MD 실행 후 Backbone RMSD 플롯과 **`md_ensemble_snapshots.pdb`(물 제거 다중 프레임)**를 자동 다운로드합니다.
-- **2) 대규모 백본 변형(DFG-flip · Helix-12 스위치 · 도메인 힌지) 대응 라운드트립**:
-  - **경량 로컬 완화 (CPU 15~35초)**: 3번 탭 → `🧭 고급 탐색 모드` → `🧬 Ensemble 도킹` → **로컬 OpenMM 단기 MD 컨포머 자동 생성 (OBC2 암묵 용매)**
-  - **대규모 백본 변형 (GPU MD / Co-folding)**:
-    1. 위 Colab MD 노트북에서 추출한 `md_ensemble_snapshots.pdb` (다중 `MODEL` 궤적), 또는 **Boltz-2 / Chai-1 / AlphaFold3**로 예측한 복수 구조(`.pdb`/`.cif`)를 준비합니다.
-    2. 3번 탭 → `🧬 Ensemble 도킹` → **외부 MD 궤적(.pdb) · Boltz-2/Chai-1/AF3 스냅샷 업로드**에 올리면 다중 프레임을 자동 분해·전처리해 일괄 도킹 및 최적 컨포메이션 선별을 수행합니다.
-            """
+        st.subheader(
+            tr(
+                "OpenMM MD · Colab GPU & Co-folding(Boltz-2 / Chai-1 / AF3) 연동",
+                "OpenMM MD · Colab GPU & Co-folding (Boltz-2 / Chai-1 / AF3) Bridge",
+                lang,
+            )
         )
+        st.markdown(get_tab7_markdown(lang))
 
         colab_nb_json = build_colab_md_notebook_json()
         c_dl1, c_dl2 = st.columns(2)
         c_dl1.download_button(
-            "📓 Google Colab GPU OpenMM MD 노트북 다운로드 (.ipynb)",
+            tr(
+                "📓 Google Colab GPU OpenMM MD 노트북 다운로드 (.ipynb)",
+                "📓 Download Google Colab GPU OpenMM MD Notebook (.ipynb)",
+                lang,
+            ),
             data=colab_nb_json.encode("utf-8"),
             file_name="DockStudio_OpenMM_MD_Colab.ipynb",
             mime="application/x-ipynb+json",
@@ -3136,14 +3706,24 @@ def main() -> None:
             use_container_width=True,
         )
         c_dl2.download_button(
-            "🐍 독립 실행용 OpenMM MD 스크립트 다운로드 (`run_openmm_md.py`)",
+            tr(
+                "🐍 독립 실행용 OpenMM MD 스크립트 다운로드 (`run_openmm_md.py`)",
+                "🐍 Download Standalone OpenMM MD Script (`run_openmm_md.py`)",
+                lang,
+            ),
             data=OPENMM_MD_TEMPLATE.encode("utf-8"),
             file_name="run_openmm_md.py",
             mime="text/x-python",
             use_container_width=True,
         )
 
-        with st.expander("자동 생성되는 OpenMM + OpenFF MD 스크립트 미리보기 (`run_openmm_md.py`)"):
+        with st.expander(
+            tr(
+                "자동 생성되는 OpenMM + OpenFF MD 스크립트 미리보기 (`run_openmm_md.py`)",
+                "Preview Auto-Generated OpenMM + OpenFF MD Script (`run_openmm_md.py`)",
+                lang,
+            )
+        ):
             st.code(OPENMM_MD_TEMPLATE, language="python")
 
 

@@ -41,12 +41,19 @@ def render_ternary_3dmol_viewer(
     warhead_a_contacts: Optional[List[LigandPartContact]] = None,
     warhead_b_contacts: Optional[List[LigandPartContact]] = None,
     linker_contacts: Optional[List[LigandPartContact]] = None,
-    label_a_part: str = "Warhead A–단백질",
-    label_b_part: str = "Warhead B–단백질",
+    label_a_part: Optional[str] = None,
+    label_b_part: Optional[str] = None,
     view_storage_key: Optional[str] = None,
     height: int = 560,
+    lang: str = "KR",
 ) -> None:
     """Render Chain A (blue) + Chain B (violet) + optional PROTAC/Ligands with granular interaction toggles."""
+    is_en = lang == "EN"
+    if label_a_part is None:
+        label_a_part = "Warhead A–Protein" if is_en else "Warhead A–단백질"
+    if label_b_part is None:
+        label_b_part = "Warhead B–Protein" if is_en else "Warhead B–단백질"
+
     complex_js = json.dumps(complex_pdb_text)
     protac_js = json.dumps(protac_sdf_text) if protac_sdf_text else "null"
     lig_a_js = json.dumps(ligand_a_sdf_text) if ligand_a_sdf_text else "null"
@@ -74,7 +81,7 @@ def render_ternary_3dmol_viewer(
     lnk_js = json.dumps(_serialize_lig_contacts(linker_contacts))
 
     has_any_lig = bool(protac_sdf_text or ligand_a_sdf_text or ligand_b_sdf_text)
-    lig_chk_label = "PROTAC" if protac_sdf_text else "리간드"
+    lig_chk_label = "PROTAC" if protac_sdf_text else ("Ligands" if is_en else "리간드")
     lig_chk_html = (
         f'<label class="ds-chk"><input type="checkbox" id="chk-lig"><span>{lig_chk_label}</span></label>'
         if has_any_lig
@@ -85,7 +92,9 @@ def render_ternary_3dmol_viewer(
     show_whb_toggle = bool(warhead_b_contacts or protac_sdf_text or ligand_b_sdf_text)
     show_lnk_toggle = bool(linker_contacts or protac_sdf_text)
 
-    int_toggles = ['<label class="ds-chk"><input type="checkbox" id="chk-int-ppi"><span>단백질 간(PPI)</span></label>']
+    lbl_ppi_toggle = "Protein–Protein (PPI)" if is_en else "단백질 간(PPI)"
+    lbl_lnk_toggle = "Linker–Protein" if is_en else "링커–단백질"
+    int_toggles = [f'<label class="ds-chk"><input type="checkbox" id="chk-int-ppi"><span>{lbl_ppi_toggle}</span></label>']
     if show_wha_toggle:
         int_toggles.append(
             f'<label class="ds-chk"><input type="checkbox" id="chk-int-a"><span>{label_a_part}</span></label>'
@@ -96,9 +105,24 @@ def render_ternary_3dmol_viewer(
         )
     if show_lnk_toggle:
         int_toggles.append(
-            '<label class="ds-chk"><input type="checkbox" id="chk-int-lnk"><span>링커–단백질</span></label>'
+            f'<label class="ds-chk"><input type="checkbox" id="chk-int-lnk"><span>{lbl_lnk_toggle}</span></label>'
         )
     int_group_html = "".join(int_toggles)
+
+    lbl_display = "Display" if is_en else "표시"
+    lbl_residues = "Residues" if is_en else "작용기"
+    lbl_protein = "Protein" if is_en else "단백질 구조"
+    lbl_prot_title = "Protein representation" if is_en else "단백질 표현 방식"
+    lbl_reset = "↺ Reset View" if is_en else "↺ 시점 초기화"
+    lbl_reset_title = "Reset camera view" if is_en else "카메라 시점 초기화"
+    lbl_interactions = "Interactions" if is_en else "상호작용"
+    hint_html = (
+        "💡 <b>Left-drag</b>: Rotate | <b>Right-drag</b>: Pan | <b>Wheel / Bar</b>: Zoom | <b>Click residue</b>: Toggle sticks"
+        if is_en
+        else "💡 <b>좌클릭</b>: 회전 | <b>우클릭</b>: 평행이동 | <b>휠·우측 바</b>: 확대/축소 | <b>잔기 클릭</b>: 작용기 토글"
+    )
+    js_selected_prefix = json.dumps("Selected: " if is_en else "선택: ")
+    js_removed_prefix = json.dumps("Removed: " if is_en else "해제: ")
 
     html = f"""
     <style>
@@ -254,11 +278,11 @@ def render_ternary_3dmol_viewer(
     <div class="ds-toolbar">
       <div class="ds-row">
         <div class="ds-row-left">
-          <span class="ds-tag">표시</span>
-          <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>작용기</span></label>
+          <span class="ds-tag">{lbl_display}</span>
+          <label class="ds-chk"><input type="checkbox" id="chk-bs"><span>{lbl_residues}</span></label>
           <span class="ds-prot-group">
-            <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>단백질 구조</span></label>
-            <select id="sel-prot-style" class="ds-select" title="단백질 표현 방식">
+            <label class="ds-chk"><input type="checkbox" id="chk-prot"><span>{lbl_protein}</span></label>
+            <select id="sel-prot-style" class="ds-select" title="{lbl_prot_title}">
               <option value="cartoon">Ribbon (Cartoon)</option>
               <option value="ball_stick">Ball-and-Stick</option>
               <option value="sphere">Space Filling</option>
@@ -267,11 +291,11 @@ def render_ternary_3dmol_viewer(
           </span>
           {lig_chk_html}
         </div>
-        <button id="btn-reset-view" class="ds-btn" title="카메라 시점 초기화">↺ 시점 초기화</button>
+        <button id="btn-reset-view" class="ds-btn" title="{lbl_reset_title}">{lbl_reset}</button>
       </div>
       <div class="ds-row" style="border-top: 1px solid #1e293b; padding-top: 6px;">
         <div class="ds-row-left">
-          <span class="ds-tag">상호작용</span>
+          <span class="ds-tag">{lbl_interactions}</span>
           {int_group_html}
         </div>
       </div>
@@ -280,7 +304,7 @@ def render_ternary_3dmol_viewer(
     <div style="position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 10px; overflow: hidden; background: #0f172a;">
       <div id="viewer" style="width: 100%; height: 100%;"></div>
       <div style="position: absolute; top: 10px; left: 12px; z-index: 10; background: rgba(15, 23, 42, 0.80); color: #e2e8f0; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid rgba(148,163,184,0.25); pointer-events: none;">
-        <span>💡 <b>좌클릭</b>: 회전 | <b>우클릭</b>: 평행이동 | <b>휠·우측 바</b>: 확대/축소 | <b>잔기 클릭</b>: 작용기 토글</span>
+        <span>{hint_html}</span>
         <span id="picked-info" style="margin-left: 8px; color: #fbbf24; font-weight: 600;"></span>
       </div>
       <div class="ds-zoom-panel" id="zoom-panel">
@@ -690,7 +714,7 @@ def render_ternary_3dmol_viewer(
           const curActive = buildActiveResidues();
           if (curActive.has(key)) {{
             manualResidues.set(key, null);
-            pickedInfo.textContent = "해제: " + lbl;
+            pickedInfo.textContent = {js_removed_prefix} + lbl;
           }} else {{
             manualResidues.set(key, {{ chain: atom.chain, resi: atom.resi, label: lbl, xyz: [atom.x, atom.y, atom.z] }});
             if (!state.showBallStick) {{
@@ -699,7 +723,7 @@ def render_ternary_3dmol_viewer(
               if (el) el.checked = true;
               persistState();
             }}
-            pickedInfo.textContent = "선택: " + lbl;
+            pickedInfo.textContent = {js_selected_prefix} + lbl;
           }}
           redrawScene();
         }});
