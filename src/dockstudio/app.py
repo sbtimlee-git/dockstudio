@@ -1988,16 +1988,16 @@ def main() -> None:
                     elif ens_mode == "local_md":
                         st.info(
                             tr(
-                                "CPU에서 OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff · 4 fs HMR)로 Cα 약한 구속 조건 하에 "
+                                "CPU에서 OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff · 2 fs 안정화)로 Cα 약한 구속 조건 하에 "
                                 "단기 Langevin MD를 돌려 포켓 루프와 측쇄가 이완된 컨포머를 빠르게 생성합니다.",
-                                "Runs fast OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff, 4 fs HMR) Langevin MD on CPU "
+                                "Runs fast OpenMM `amber14-all + implicit/obc2` (0.9 nm cutoff, 2 fs stabilized) Langevin MD on CPU "
                                 "with gentle Cα restraints to relax pocket loops and side chains.",
                                 lang,
                             )
                         )
                         mc1, mc2, mc3 = st.columns(3)
                         md_n_snaps = mc1.slider(tr("생성 스냅샷 수", "Snapshots", lang), min_value=2, max_value=6, value=3, key="md_n_snaps")
-                        md_steps = mc2.slider(tr("스냅샷당 MD 스텝 (4 fs/step)", "MD Steps / Snapshot (4 fs)", lang), min_value=50, max_value=300, value=125, step=25, key="md_steps")
+                        md_steps = mc2.slider(tr("스냅샷당 MD 스텝 (2 fs/step)", "MD Steps / Snapshot (2 fs)", lang), min_value=50, max_value=300, value=125, step=25, key="md_steps")
                         md_temp_k = mc3.slider(tr("시뮬레이션 온도 (K)", "Temperature (K)", lang), min_value=300, max_value=360, value=330, step=10, key="md_temp")
                     else:
                         ens_max_models = st.slider(

@@ -74,7 +74,7 @@ def generate_openmm_md_snapshots(
         nonbondedMethod=omm_app.CutoffNonPeriodic,
         nonbondedCutoff=0.9 * unit.nanometer,
         constraints=omm_app.HBonds,
-        hydrogenMass=3.0 * unit.amu,
+        hydrogenMass=2.0 * unit.amu,
     )
 
     # Gentle positional restraint on CA atoms to let loops/side chains relax while preserving global fold
@@ -90,20 +90,33 @@ def generate_openmm_md_snapshots(
                 restraint.addParticle(atom.index, [pos.x, pos.y, pos.z])
         system.addForce(restraint)
 
-    dt_ps = 0.004  # 4 fs timestep via Hydrogen Mass Repartitioning (3.0 amu)
+    dt_ps = 0.002  # Numerically stable 2 fs timestep (safe even on PDBFixer-repaired missing loops)
     integrator = LangevinMiddleIntegrator(
         temperature_k * unit.kelvin,
-        2.0 / unit.picosecond,
-        dt_ps * unit.picosecond,
+        5.0 / unit.picosecond,
+        0.001 * unit.picosecond,  # Start with 1 fs warmup
     )
     platform = _select_fastest_platform()
     sim = omm_app.Simulation(pdb.topology, system, integrator, platform)
     sim.context.setPositions(pdb.positions)
 
     if progress_callback:
-        progress_callback(0.10, f"OpenMM 에너지 최소화 중 ({platform.getName()})...")
-    sim.minimizeEnergy(maxIterations=20)
-    sim.context.setVelocitiesToTemperature(temperature_k * unit.kelvin)
+        progress_callback(0.10, f"OpenMM 에너지 최소화 및 안정화 중 ({platform.getName()})...")
+    sim.minimizeEnergy(maxIterations=80)
+    min_positions = sim.context.getState(getPositions=True).getPositions()
+    sim.context.setVelocitiesToTemperature(min(250.0, temperature_k) * unit.kelvin)
+    try:
+        sim.step(25)  # 25 fs gentle 1 fs thermal warmup
+        integrator.setStepSize(dt_ps * unit.picosecond)
+    except Exception:
+        # Deep-minimization recovery fallback for severe crystal/repaired steric clashes
+        sim.context.setPositions(min_positions)
+        sim.minimizeEnergy(maxIterations=250)
+        min_positions = sim.context.getState(getPositions=True).getPositions()
+        dt_ps = 0.001
+        integrator.setStepSize(dt_ps * unit.picosecond)
+        sim.context.setVelocitiesToTemperature(min(250.0, temperature_k) * unit.kelvin)
+        sim.step(25)
 
     results: List[Tuple[str, PreparedReceptor]] = []
     total_frames = max(1, int(n_snapshots))
@@ -114,7 +127,17 @@ def generate_openmm_md_snapshots(
                 0.15 + 0.55 * ((frame_idx - 1) / total_frames),
                 f"OpenMM 단기 MD 스냅샷 {frame_idx}/{total_frames} 생성 중 ({sim_ps:.2f} ps)...",
             )
-        sim.step(int(steps_per_snapshot))
+        try:
+            sim.step(int(steps_per_snapshot))
+        except Exception:
+            sim.context.setPositions(min_positions)
+            sim.minimizeEnergy(maxIterations=250)
+            dt_ps = 0.001
+            integrator.setStepSize(dt_ps * unit.picosecond)
+            sim.context.setVelocitiesToTemperature(min(280.0, temperature_k) * unit.kelvin)
+            sim.step(int(steps_per_snapshot))
+            sim_ps = frame_idx * int(steps_per_snapshot) * dt_ps
+
         state = sim.context.getState(getPositions=True)
         buf = io.StringIO()
         omm_app.PDBFile.writeFile(sim.topology, state.getPositions(), buf, keepIds=True)
